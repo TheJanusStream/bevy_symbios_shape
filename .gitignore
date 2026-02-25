@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+Cargo.lock
+/.claude
+/.chainlink
+CHANGELOG.md
+bevy-symbios-shape-primer.sh
+bevy_symbios_shape_*
+.mcp.json

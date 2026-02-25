@@ -1,0 +1,25 @@
+[package]
+name = "bevy_symbios_shape"
+version = "0.1.0"
+edition = "2024"
+authors = ["Janus"]
+description = "Bevy integration for Symbios Shape."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/TheJanusStream/bevy_symbios_shape"
+keywords = ["procedural", "generative", "simulation"]
+categories = ["game-development", "mathematics"]
+
+[features]
+default = []
+egui = ["dep:bevy_egui"]
+
+[dependencies]
+bevy = "0.18"
+symbios-shape = {path = "../symbios-shape"}
+bevy_egui = { version = "0.39", optional = true }
+bevy_symbios_texture = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+glam = "0.30.10"
