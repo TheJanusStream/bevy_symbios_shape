@@ -58,10 +58,11 @@ fn spawn_building(
         parse_ops("Extrude(12) Split(Y) { 3: Ground | ~1: Upper | 2: Roof }").unwrap(),
     );
     interp.add_rule("Ground", parse_ops(r#"I("GroundFloor")"#).unwrap());
-    // Split slots take rule NAMES, not inline ops. Unknown names become implicit I(name) terminals.
+    // Repeat tiles the facade at 2.5m intervals; floating slots fill each bay proportionally.
+    interp.add_rule("Upper", parse_ops("Repeat(X, 2.5) { Bay }").unwrap());
     interp.add_rule(
-        "Upper",
-        parse_ops("Split(X) { 1: Wall | 2: Window | 1: Wall }").unwrap(),
+        "Bay",
+        parse_ops("Split(X) { ~1: Wall | ~2: Window | ~1: Wall }").unwrap(),
     );
     interp.add_rule("Roof", parse_ops(r#"Taper(0.8) I("Roof")"#).unwrap());
 

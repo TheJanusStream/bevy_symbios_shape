@@ -50,28 +50,36 @@ pub fn build_tapered_cuboid(taper: f32) -> Mesh {
     let normal_bottom = Vec3::NEG_Y;
     let normal_top = Vec3::Y;
 
-    // Side face normals: average of the two diagonal cross products.
-    let front_n = face_normal(b0, b1, t1, t0); // z negative side
-    let back_n = face_normal(b2, b3, t3, t2); // z positive side (wound CCW from outside)
-    let left_n = face_normal(b3, b0, t0, t3); // x negative side
-    let right_n = face_normal(b1, b2, t2, t1); // x positive side
+    // Side face normals: computed from CCW vertex order (first triangle of each face).
+    // face_normal(a, b, c, _) = (b-a) × (c-a), which points outward for CCW winding.
+    let front_n = face_normal(b1, b0, t0, t1); // −Z (face at z = −0.5)
+    let back_n = face_normal(b3, b2, t2, t3); // +Z (face at z = +0.5)
+    let left_n = face_normal(b0, b3, t3, t0); // −X (face at x = −0.5)
+    let right_n = face_normal(b2, b1, t1, t2); // +X (face at x = +0.5)
 
-    // 24 vertices: 4 per face, 6 faces.
-    // Order: Bottom, Top, Front, Back, Left, Right.
+    // 24 vertices: 4 per face, 6 faces, CCW winding from outside.
+    // Indices always use pattern [b, b+1, b+2, b, b+2, b+3] (two CCW triangles per quad).
+    // Vertex order verified via cross product: (v1−v0) × (v2−v0) points outward for all faces.
+    //   Bottom: (b1−b0)×(b2−b0) = (1,0,0)×(1,0,1) = (0,−1,0) = −Y ✓
+    //   Top:    (t3−t0)×(t2−t0) = (0,0,1)×(1,0,1) = (0,+1,0) = +Y ✓
+    //   Front:  (b0−b1)×(t0−b1) = (−1,0,0)×(−1,1,0) = (0,0,−1) = −Z ✓
+    //   Back:   (b2−b3)×(t2−b3) = (1,0,0)×(1,1,0) = (0,0,+1) = +Z ✓
+    //   Left:   (b3−b0)×(t3−b0) = (0,0,1)×(0,1,1) = (−1,0,0) = −X ✓
+    //   Right:  (b1−b2)×(t1−b2) = (0,0,−1)×(0,1,−1) = (+1,0,0) = +X ✓
     #[rustfmt::skip]
     let positions: Vec<[f32; 3]> = vec![
-        // Bottom (normal = -Y)
-        b0.to_array(), b3.to_array(), b2.to_array(), b1.to_array(),
-        // Top (normal = +Y)
-        t0.to_array(), t1.to_array(), t2.to_array(), t3.to_array(),
-        // Front (normal faces -Z direction for un-tapered case)
-        b0.to_array(), b1.to_array(), t1.to_array(), t0.to_array(),
-        // Back
-        b2.to_array(), b3.to_array(), t3.to_array(), t2.to_array(),
-        // Left (normal faces -X direction)
-        b3.to_array(), b0.to_array(), t0.to_array(), t3.to_array(),
-        // Right (normal faces +X direction)
-        b1.to_array(), b2.to_array(), t2.to_array(), t1.to_array(),
+        // Bottom (normal = −Y): CCW from below
+        b0.to_array(), b1.to_array(), b2.to_array(), b3.to_array(),
+        // Top (normal = +Y): CCW from above
+        t0.to_array(), t3.to_array(), t2.to_array(), t1.to_array(),
+        // Front (normal = −Z): CCW from outside (−Z side)
+        b1.to_array(), b0.to_array(), t0.to_array(), t1.to_array(),
+        // Back (normal = +Z): CCW from outside (+Z side)
+        b3.to_array(), b2.to_array(), t2.to_array(), t3.to_array(),
+        // Left (normal = −X): CCW from outside (−X side)
+        b0.to_array(), b3.to_array(), t3.to_array(), t0.to_array(),
+        // Right (normal = +X): CCW from outside (+X side)
+        b2.to_array(), b1.to_array(), t1.to_array(), t2.to_array(),
     ];
 
     #[rustfmt::skip]
@@ -150,6 +158,46 @@ mod tests {
         let mesh = build_tapered_cuboid(1.0);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
         assert_eq!(positions.len(), 24);
+    }
+
+    /// Verify every triangle's winding produces an outward-facing normal by checking
+    /// the sign of its dot product with the stored per-face normal attribute.
+    #[test]
+    fn winding_is_ccw_from_outside() {
+        for taper in [0.0f32, 0.5, 1.0] {
+            let mesh = build_tapered_cuboid(taper);
+
+            let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+                Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) => p,
+                _ => panic!("expected Float32x3 positions"),
+            };
+            let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+                Some(bevy::mesh::VertexAttributeValues::Float32x3(n)) => n,
+                _ => panic!("expected Float32x3 normals"),
+            };
+            let indices = match mesh.indices() {
+                Some(Indices::U32(idx)) => idx.clone(),
+                _ => panic!("expected U32 indices"),
+            };
+
+            for tri in indices.chunks(3) {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                let p0 = Vec3::from(positions[i0]);
+                let p1 = Vec3::from(positions[i1]);
+                let p2 = Vec3::from(positions[i2]);
+                let face_n = Vec3::from(normals[i0]); // all 4 verts of a face share the same normal
+                let computed = (p1 - p0).cross(p2 - p0);
+                // Skip degenerate triangles (e.g. taper=1 collapses the top face to a point).
+                if computed.length_squared() < 1e-10 {
+                    continue;
+                }
+                assert!(
+                    computed.dot(face_n) > 0.0,
+                    "CW winding at taper={taper}: tri ({i0},{i1},{i2}), \
+                     computed={computed:?}, stored={face_n:?}"
+                );
+            }
+        }
     }
 
     #[test]
