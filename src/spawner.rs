@@ -102,7 +102,12 @@ impl SpawnShapeExt for Commands<'_, '_> {
                 self.entity(root).add_child(child);
             } else {
                 // Procedural fallback: generate a tapered cuboid mesh.
-                let mesh_handle = meshes.add(build_tapered_cuboid(taper));
+                let size = Vec3::new(
+                    terminal.scope.size.x as f32,
+                    terminal.scope.size.y as f32,
+                    terminal.scope.size.z as f32,
+                );
+                let mesh_handle = meshes.add(build_tapered_cuboid(taper, size));
 
                 let material_handle = registry
                     .resolve_material(terminal.material.as_deref())

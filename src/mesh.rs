@@ -22,10 +22,24 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 /// - `1.0`: pyramid (top 4 vertices collapse to a single apex).
 /// - Intermediate: a frustum / tapered prism.
 ///
+/// `size` is the world-space extent of the scope (`scope.size` cast to `f32`).
+/// It is used **only** to scale UV coordinates so that one UV unit equals one world unit,
+/// enabling texture tiling at a consistent texel density regardless of face dimensions.
+///
 /// Uses 24 vertices (4 per face) to allow per-face flat normals, with 36 indices.
 ///
+/// ## UV layout
+///
+/// | Face | U axis | V axis |
+/// |---|---|---|
+/// | Bottom / Top | +X (0 … `size.x`) | +Z (0 … `size.z`) |
+/// | Front / Back | +X (0 … `size.x`) | −Y (0=top … `size.y`=bottom) |
+/// | Left / Right | +Z (0 … `size.z`) | −Y (0=top … `size.y`=bottom) |
+///
+/// For tapered side faces the top-edge U range narrows proportionally to the taper factor.
+///
 /// [`scope_to_transform`]: crate::transform::scope_to_transform
-pub fn build_tapered_cuboid(taper: f32) -> Mesh {
+pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
     let taper = taper.clamp(0.0, 1.0);
 
     // Unit box corners: X ∈ [-0.5, 0.5], Y ∈ [-0.5, 0.5], Z ∈ [-0.5, 0.5].
@@ -100,9 +114,30 @@ pub fn build_tapered_cuboid(taper: f32) -> Mesh {
         right_n.to_array(), right_n.to_array(), right_n.to_array(), right_n.to_array(),
     ];
 
-    // UV mapping: each face is a simple [0,1]×[0,1] quad.
-    let face_uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-    let uvs: Vec<[f32; 2]> = face_uvs.iter().cloned().cycle().take(24).collect();
+    // UV mapping: world-space texel density so 1 UV unit = 1 world unit.
+    // Axes per face:
+    //   Bottom / Top  → U: +X (0…w),  V: +Z (0…d)
+    //   Front / Back  → U: +X (0…w),  V: −Y (0=top … h=bottom)
+    //   Left  / Right → U: +Z (0…d),  V: −Y (0=top … h=bottom)
+    // Tapered side faces: the top-edge U range narrows proportionally (by factor s).
+    let (w, h, d) = (size.x, size.y, size.z);
+    let s = shrink; // taper inset factor in unit-mesh space [0, 0.5]
+
+    #[rustfmt::skip]
+    let uvs: Vec<[f32; 2]> = vec![
+        // Bottom  (b0, b1, b2, b3): U→X, V→Z
+        [0.0, 0.0], [w,   0.0], [w,   d  ], [0.0, d  ],
+        // Top     (t0, t3, t2, t1): U→X, V→Z
+        [0.0, 0.0], [0.0, d  ], [w,   d  ], [w,   0.0],
+        // Front   (b1, b0, t0, t1): U→X, V: h=bottom→0=top; top narrows with taper
+        [w,   h  ], [0.0, h  ], [s*w, 0.0], [(1.0-s)*w, 0.0],
+        // Back    (b3, b2, t2, t3): U→X, V same
+        [0.0, h  ], [w,   h  ], [(1.0-s)*w, 0.0], [s*w, 0.0],
+        // Left    (b0, b3, t3, t0): U→Z, V same
+        [0.0, h  ], [d,   h  ], [(1.0-s)*d, 0.0], [s*d, 0.0],
+        // Right   (b2, b1, t1, t2): U→Z, V same
+        [d,   h  ], [0.0, h  ], [s*d, 0.0], [(1.0-s)*d, 0.0],
+    ];
 
     // Each face quad is two CCW triangles: (0,1,2) and (0,2,3) in face-local indices.
     // With base index `b` for each face of 4 verts:
@@ -138,14 +173,14 @@ mod tests {
 
     #[test]
     fn box_has_correct_vertex_count() {
-        let mesh = build_tapered_cuboid(0.0);
+        let mesh = build_tapered_cuboid(0.0, Vec3::ONE);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
         assert_eq!(positions.len(), 24);
     }
 
     #[test]
     fn box_has_correct_index_count() {
-        let mesh = build_tapered_cuboid(0.0);
+        let mesh = build_tapered_cuboid(0.0, Vec3::ONE);
         if let Some(Indices::U32(idx)) = mesh.indices() {
             assert_eq!(idx.len(), 36);
         } else {
@@ -155,7 +190,7 @@ mod tests {
 
     #[test]
     fn pyramid_has_same_structure() {
-        let mesh = build_tapered_cuboid(1.0);
+        let mesh = build_tapered_cuboid(1.0, Vec3::ONE);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
         assert_eq!(positions.len(), 24);
     }
@@ -165,7 +200,7 @@ mod tests {
     #[test]
     fn winding_is_ccw_from_outside() {
         for taper in [0.0f32, 0.5, 1.0] {
-            let mesh = build_tapered_cuboid(taper);
+            let mesh = build_tapered_cuboid(taper, Vec3::ONE);
 
             let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
                 Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) => p,
@@ -200,9 +235,67 @@ mod tests {
         }
     }
 
+    /// Verify that side-face UVs use U=0 at one edge and U=size at the other,
+    /// and that V=0 is at the top and V=size.y at the bottom.
+    /// Also checks that the top face maps U→X and V→Z (not the old rotated mapping).
+    #[test]
+    fn uvs_have_correct_orientation_and_scale() {
+        let size = Vec3::new(4.0, 3.0, 2.0); // w=4, h=3, d=2
+        let mesh = build_tapered_cuboid(0.0, size);
+
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(u)) => u.clone(),
+            _ => panic!("expected Float32x2 UVs"),
+        };
+
+        // Face vertex layout (4 verts per face, 6 faces):
+        //   0..4  bottom, 4..8 top, 8..12 front, 12..16 back, 16..20 left, 20..24 right
+
+        // Bottom face (b0,b1,b2,b3): U→X (0…w), V→Z (0…d)
+        assert_eq!(uvs[0], [0.0, 0.0], "bottom b0");
+        assert_eq!(uvs[1], [4.0, 0.0], "bottom b1");
+        assert_eq!(uvs[2], [4.0, 2.0], "bottom b2");
+        assert_eq!(uvs[3], [0.0, 2.0], "bottom b3");
+
+        // Top face (t0,t3,t2,t1): U→X (0…w), V→Z (0…d)
+        assert_eq!(uvs[4], [0.0, 0.0], "top t0 front-left");
+        assert_eq!(uvs[5], [0.0, 2.0], "top t3 back-left");
+        assert_eq!(uvs[6], [4.0, 2.0], "top t2 back-right");
+        assert_eq!(uvs[7], [4.0, 0.0], "top t1 front-right");
+
+        // Front face (b1,b0,t0,t1): U→X, V: h=bottom, 0=top
+        assert_eq!(uvs[8],  [4.0, 3.0], "front b1 right-bottom");
+        assert_eq!(uvs[9],  [0.0, 3.0], "front b0 left-bottom");
+        assert_eq!(uvs[10], [0.0, 0.0], "front t0 left-top (taper=0)");
+        assert_eq!(uvs[11], [4.0, 0.0], "front t1 right-top (taper=0)");
+
+        // Left face (b0,b3,t3,t0): U→Z, V: h=bottom, 0=top
+        assert_eq!(uvs[16], [0.0, 3.0], "left b0 front-bottom");
+        assert_eq!(uvs[17], [2.0, 3.0], "left b3 back-bottom");
+        assert_eq!(uvs[18], [2.0, 0.0], "left t3 back-top (taper=0)");
+        assert_eq!(uvs[19], [0.0, 0.0], "left t0 front-top (taper=0)");
+    }
+
+    #[test]
+    fn tapered_side_face_uvs_narrow_at_top() {
+        let size = Vec3::new(4.0, 3.0, 2.0);
+        let mesh = build_tapered_cuboid(1.0, size); // full pyramid: shrink=0.5
+
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(u)) => u.clone(),
+            _ => panic!("expected Float32x2 UVs"),
+        };
+
+        // Front face top verts collapse to centre (s=0.5): U ∈ [s*w, (1-s)*w] = [2, 2]
+        let front_t0_u = uvs[10][0];
+        let front_t1_u = uvs[11][0];
+        assert!((front_t0_u - 2.0).abs() < 1e-5, "front top-left U should be 2.0, got {front_t0_u}");
+        assert!((front_t1_u - 2.0).abs() < 1e-5, "front top-right U should be 2.0, got {front_t1_u}");
+    }
+
     #[test]
     fn normals_are_unit_length() {
-        let mesh = build_tapered_cuboid(0.5);
+        let mesh = build_tapered_cuboid(0.5, Vec3::ONE);
         if let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
             mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
         {
