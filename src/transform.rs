@@ -37,9 +37,9 @@ pub fn scope_to_transform(scope: &Scope) -> Transform {
 
     // Scale encodes the full extents so that a unit mesh fills the scope exactly.
     let scale = Vec3::new(
-        scope.size.x as f32,
-        scope.size.y as f32,
-        scope.size.z as f32,
+        (scope.size.x as f32).max(1e-5),
+        (scope.size.y as f32).max(1e-5),
+        (scope.size.z as f32).max(1e-5),
     );
 
     Transform {

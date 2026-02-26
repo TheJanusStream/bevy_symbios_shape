@@ -11,22 +11,50 @@
 //! Run with:
 //!   cargo run --example complex_architecture
 
-use bevy::prelude::*;
+use bevy::{color::palettes::css::WHITE, prelude::*};
 use bevy_symbios_shape::prelude::*;
 use symbios_shape::{Interpreter, Quat as DQuat, Scope, Vec3 as DVec3, grammar::parse_ops};
+
+/// Marker component so the orbit system can find the directional light.
+#[derive(Component)]
+struct SunLight;
 
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, BevySymbiosShapePlugin))
         .add_systems(Startup, (setup_scene, setup_materials, spawn_skyscraper))
+        .add_systems(Update, orbit_sun)
         .run();
+}
+
+/// Slowly orbits the directional light around the building at a fixed elevation.
+fn orbit_sun(time: Res<Time>, mut query: Query<&mut Transform, With<SunLight>>) {
+    // One full orbit every 20 seconds.
+    let angle = time.elapsed_secs() * std::f32::consts::TAU / 20.0;
+    let radius = 60.0_f32;
+    let height = 50.0_f32;
+    let target = Vec3::new(6.0, 15.0, 6.0); // centre of the building
+
+    for mut transform in &mut query {
+        let x = target.x + radius * angle.cos();
+        let z = target.z + radius * angle.sin();
+        *transform = Transform::from_xyz(x, height, z).looking_at(target, Vec3::Y);
+    }
 }
 
 fn setup_scene(mut commands: Commands) {
     // ── Environment ──────────────────────────────────────────────────────────
+
+    // ambient light
+    commands.insert_resource(GlobalAmbientLight {
+        color: WHITE.into(),
+        brightness: 300.0,
+        ..default()
+    });
+
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(30.0, 25.0, 40.0).looking_at(Vec3::new(6.0, 15.0, 6.0), Vec3::Y),
+        Transform::from_xyz(60.0, 50.0, 80.0).looking_at(Vec3::new(6.0, 15.0, 6.0), Vec3::Y),
     ));
 
     commands.spawn((
@@ -36,6 +64,7 @@ fn setup_scene(mut commands: Commands) {
             ..default()
         },
         Transform::from_xyz(10.0, 50.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+        SunLight,
     ));
 
     // A simple ground plane to anchor the building
@@ -60,7 +89,7 @@ fn setup_materials(
         "Glass",
         materials.add(StandardMaterial {
             base_color: Color::srgb(0.6, 0.8, 0.9),
-            metallic: 0.8,
+            metallic: 0.3, // Reduced from 0.8 to show diffuse color
             perceptual_roughness: 0.1,
             ..default()
         }),
@@ -69,7 +98,7 @@ fn setup_materials(
         "DarkGlass",
         materials.add(StandardMaterial {
             base_color: Color::srgb(0.1, 0.15, 0.2),
-            metallic: 0.9,
+            metallic: 0.5, // Reduced from 0.9
             perceptual_roughness: 0.05,
             ..default()
         }),
@@ -80,7 +109,7 @@ fn setup_materials(
         "Gold",
         materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.8, 0.1),
-            metallic: 1.0,
+            metallic: 0.6, // Reduced from 1.0 to reflect Ambient Light
             perceptual_roughness: 0.2,
             ..default()
         }),
