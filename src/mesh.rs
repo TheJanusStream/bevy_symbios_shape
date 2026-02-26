@@ -9,7 +9,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Vec3;
-use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 
 /// Builds a tapered prism mesh from a unit cube that fits in a `(1, 1, 1)` bounding box.
 ///
@@ -150,14 +150,24 @@ pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
         [0.0, h  ], [d,   h  ], [(1.0-s)*d, 0.0], [s*d, 0.0],
     ];
 
-    // Each face quad is two CCW triangles: (0,1,2) and (0,2,3) in face-local indices.
-    // With base index `b` for each face of 4 verts:
-    let indices: Vec<u32> = (0..6u32)
-        .flat_map(|face| {
-            let b = face * 4;
-            [b, b + 1, b + 2, b, b + 2, b + 3]
-        })
-        .collect();
+    // Build indices, omitting degenerate triangles for the fully-tapered (pyramid) case.
+    //
+    // At taper ≈ 1.0 the four top corners all collapse to a single apex point:
+    //   - Top face (face 1): all four verts are identical → skip all 6 indices.
+    //   - Side faces (2–5): verts 2 and 3 are both the apex → the second triangle
+    //     [b, b+2, b+3] is degenerate (zero area). Emitting it causes mikktspace to
+    //     produce NaN tangents on the *valid* triangle's shared apex vertex, which
+    //     makes those faces invisible in the PBR shader. Skip the degenerate half.
+    let is_pyramid = taper >= 1.0 - 1e-5;
+    let mut indices: Vec<u32> = Vec::with_capacity(if is_pyramid { 18 } else { 36 });
+    for face in 0u32..6 {
+        let b = face * 4;
+        match (is_pyramid, face) {
+            (true, 1) => {}                                     // top face: completely degenerate
+            (true, 2..=5) => indices.extend([b, b + 1, b + 2]), // side: only valid triangle
+            _ => indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]), // normal quad
+        }
+    }
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -167,12 +177,16 @@ pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
-    // Tangent generation can fail for fully-tapered (taper=1) meshes because the
-    // degenerate top face has zero 3D area but non-zero UV area, which violates the
-    // mikktspace preconditions. Insert default tangents as a fallback so that
-    // normal-map materials can always bind ATTRIBUTE_TANGENT without crashing the
-    // PBR shader pipeline.
-    if mesh.generate_tangents().is_err() {
+    // Generate tangents; fall back to a default if the generator fails or produces
+    // NaN values (which can occur if any remaining triangle is near-degenerate).
+    let tangents_ok = mesh.generate_tangents().is_ok_and(|_| {
+        !matches!(
+            mesh.attribute(Mesh::ATTRIBUTE_TANGENT),
+            Some(VertexAttributeValues::Float32x4(t))
+                if t.iter().any(|v| v.iter().any(|f| f.is_nan()))
+        )
+    });
+    if !tangents_ok {
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0_f32, 0.0, 0.0, 1.0]; 24]);
     }
     mesh

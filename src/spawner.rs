@@ -29,6 +29,7 @@
 //! ```
 
 use bevy::color::Color;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use symbios_shape::{Interpreter, Scope, ShapeError};
 
@@ -93,6 +94,12 @@ impl SpawnShapeExt for Commands<'_, '_> {
             .spawn((Transform::default(), Visibility::default()))
             .id();
 
+        // Cache procedural mesh handles within this spawn call so identical geometry
+        // (same taper + size) reuses one GPU upload instead of allocating a separate
+        // Mesh asset per terminal.  Key is the bit-exact f32 values; floating-point
+        // equality is intentional here (same grammar → same values).
+        let mut mesh_cache: HashMap<(u32, u32, u32, u32), Handle<Mesh>> = HashMap::new();
+
         for terminal in &model.terminals {
             let transform = scope_to_transform(&terminal.scope);
             let taper = terminal.taper as f32;
@@ -111,7 +118,16 @@ impl SpawnShapeExt for Commands<'_, '_> {
                     terminal.scope.size.y as f32,
                     terminal.scope.size.z as f32,
                 );
-                let mesh_handle = meshes.add(build_tapered_cuboid(taper, size));
+                let mesh_key = (
+                    taper.to_bits(),
+                    size.x.to_bits(),
+                    size.y.to_bits(),
+                    size.z.to_bits(),
+                );
+                let mesh_handle = mesh_cache
+                    .entry(mesh_key)
+                    .or_insert_with(|| meshes.add(build_tapered_cuboid(taper, size)))
+                    .clone();
 
                 let material_handle = registry
                     .resolve_material(terminal.material.as_deref())

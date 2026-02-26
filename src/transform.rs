@@ -12,8 +12,13 @@ use bevy::prelude::Transform;
 use symbios_shape::Scope;
 
 /// Clamps `v` away from zero while preserving its sign.
+///
+/// The minimum of `1e-3` is chosen for depth-buffer safety: at 1e-5 world units,
+/// a "flat" scope would z-fight with adjacent faces at typical camera distances
+/// (depth precision ≈ 6e-5 at distance 10 for near=0.1/far=1000).  1e-3 keeps
+/// fighting beyond ~170 world units, acceptable for panel/face geometry.
 fn nonzero(v: f32) -> f32 {
-    if v >= 0.0 { v.max(1e-5) } else { v.min(-1e-5) }
+    if v >= 0.0 { v.max(1e-3) } else { v.min(-1e-3) }
 }
 
 /// Converts a `symbios-shape` [`Scope`] into a Bevy [`Transform`].
