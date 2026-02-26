@@ -232,22 +232,25 @@ fn spawn_skyscraper(
     // ── 3. The Tower (Upper Floors) ──────────────────────────────────────────
     interp.add_rule(
         "TowerFacade",
-        parse_ops("Repeat(Y, 3.5) { TowerFloor }").unwrap(),
+        parse_ops("Repeat(Z, 3.5) { TowerFloor }").unwrap(),
     );
 
+    // Tile horizontally every 2.5 meters to create window bays.
     interp.add_rule(
         "TowerFloor",
         parse_ops("Repeat(X, 2.5) { OfficeBay }").unwrap(),
     );
 
+    // Use RELATIVE splitting (') for the bay layout. 10% wall on edges, 80% window in center.
     interp.add_rule(
         "OfficeBay",
         parse_ops("Split(X) { '0.1: BrickWall | '0.8: OfficeWindow | '0.1: BrickWall }").unwrap(),
     );
 
+    // Use ABSOLUTE/FLOATING split for the window vertical layout.
     interp.add_rule(
         "OfficeWindow",
-        parse_ops("Split(Y) { 0.8: BrickWall | ~1: GlassPane | 0.4: BrickWall }").unwrap(),
+        parse_ops("Split(Z) { 0.8: BrickWall | ~1: GlassPane | 0.4: BrickWall }").unwrap(),
     );
 
     interp.add_rule(
