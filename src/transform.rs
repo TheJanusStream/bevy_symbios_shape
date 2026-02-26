@@ -11,6 +11,11 @@ use bevy::math::{Quat, Vec3};
 use bevy::prelude::Transform;
 use symbios_shape::Scope;
 
+/// Clamps `v` away from zero while preserving its sign.
+fn nonzero(v: f32) -> f32 {
+    if v >= 0.0 { v.max(1e-5) } else { v.min(-1e-5) }
+}
+
 /// Converts a `symbios-shape` [`Scope`] into a Bevy [`Transform`].
 ///
 /// Two adjustments are made:
@@ -36,10 +41,12 @@ pub fn scope_to_transform(scope: &Scope) -> Transform {
     let rotation = Quat::from_xyzw(dq.x as f32, dq.y as f32, dq.z as f32, dq.w as f32).normalize();
 
     // Scale encodes the full extents so that a unit mesh fills the scope exactly.
+    // Preserve the sign: negative sizes are valid in CGA grammars (they mirror geometry).
+    // We only guard against an absolute value of zero (which would collapse the mesh).
     let scale = Vec3::new(
-        (scope.size.x as f32).max(1e-5),
-        (scope.size.y as f32).max(1e-5),
-        (scope.size.z as f32).max(1e-5),
+        nonzero(scope.size.x as f32),
+        nonzero(scope.size.y as f32),
+        nonzero(scope.size.z as f32),
     );
 
     Transform {

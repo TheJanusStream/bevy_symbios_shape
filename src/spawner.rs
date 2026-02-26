@@ -87,7 +87,11 @@ impl SpawnShapeExt for Commands<'_, '_> {
 
         // Root grouping entity — children use world-space transforms as their local
         // transforms, so the root sits at the world origin with no offset.
-        let root = self.spawn(Transform::default()).id();
+        // Visibility is required so that `commands.entity(root).insert(Visibility::Hidden)`
+        // propagates through the hierarchy via InheritedVisibility/ViewVisibility.
+        let root = self
+            .spawn((Transform::default(), Visibility::default()))
+            .id();
 
         for terminal in &model.terminals {
             let transform = scope_to_transform(&terminal.scope);

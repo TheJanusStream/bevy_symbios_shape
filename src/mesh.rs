@@ -30,11 +30,16 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 ///
 /// ## UV layout
 ///
-/// | Face | U axis | V axis |
+/// U always runs from the viewer's left edge (U=0) to the viewer's right edge (U=size),
+/// where "viewer" means the camera looking at each face from outside.
+///
+/// | Face | U axis (viewer-left → viewer-right) | V axis |
 /// |---|---|---|
 /// | Bottom / Top | +X (0 … `size.x`) | +Z (0 … `size.z`) |
-/// | Front / Back | +X (0 … `size.x`) | −Y (0=top … `size.y`=bottom) |
-/// | Left / Right | +Z (0 … `size.z`) | −Y (0=top … `size.y`=bottom) |
+/// | Front (−Z) | +X→−X  (0 … `size.x`) | −Y (0=top … `size.y`=bottom) |
+/// | Back (+Z) | −X→+X  (0 … `size.x`) | −Y (0=top … `size.y`=bottom) |
+/// | Left (−X) | −Z→+Z  (0 … `size.z`) | −Y (0=top … `size.y`=bottom) |
+/// | Right (+X) | +Z→−Z  (0 … `size.z`) | −Y (0=top … `size.y`=bottom) |
 ///
 /// For tapered side faces the top-edge U range narrows proportionally to the taper factor.
 ///
@@ -115,10 +120,12 @@ pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
     ];
 
     // UV mapping: world-space texel density so 1 UV unit = 1 world unit.
-    // Axes per face:
+    // U always runs viewer-left (U=0) → viewer-right (U=size) for each face.
     //   Bottom / Top  → U: +X (0…w),  V: +Z (0…d)
-    //   Front / Back  → U: +X (0…w),  V: −Y (0=top … h=bottom)
-    //   Left  / Right → U: +Z (0…d),  V: −Y (0=top … h=bottom)
+    //   Front (−Z)    → U: +X→−X (0…w), V: −Y (0=top … h=bottom)
+    //   Back  (+Z)    → U: −X→+X (0…w), V: −Y (0=top … h=bottom)
+    //   Left  (−X)    → U: −Z→+Z (0…d), V: −Y (0=top … h=bottom)
+    //   Right (+X)    → U: +Z→−Z (0…d), V: −Y (0=top … h=bottom)
     // Tapered side faces: the top-edge U range narrows proportionally (by factor s).
     let (w, h, d) = (size.x, size.y, size.z);
     let s = shrink; // taper inset factor in unit-mesh space [0, 0.5]
@@ -129,14 +136,18 @@ pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
         [0.0, 0.0], [w,   0.0], [w,   d  ], [0.0, d  ],
         // Top     (t0, t3, t2, t1): U→X, V→Z
         [0.0, 0.0], [0.0, d  ], [w,   d  ], [w,   0.0],
-        // Front   (b1, b0, t0, t1): U→X, V: h=bottom→0=top; top narrows with taper
-        [w,   h  ], [0.0, h  ], [s*w, 0.0], [(1.0-s)*w, 0.0],
-        // Back    (b3, b2, t2, t3): U→X, V same
+        // Front   (b1, b0, t0, t1): U→viewer-left(+X)…viewer-right(−X); top narrows with taper
+        // b1 is at +X (viewer-left), b0 at −X (viewer-right): U runs 0…w left-to-right.
         [0.0, h  ], [w,   h  ], [(1.0-s)*w, 0.0], [s*w, 0.0],
-        // Left    (b0, b3, t3, t0): U→Z, V same
+        // Back    (b3, b2, t2, t3): U→viewer-left(−X)…viewer-right(+X)
+        // b3 at −X (viewer-left), b2 at +X (viewer-right): already correct, U runs 0…w.
+        [0.0, h  ], [w,   h  ], [(1.0-s)*w, 0.0], [s*w, 0.0],
+        // Left    (b0, b3, t3, t0): U→viewer-left(−Z)…viewer-right(+Z)
+        // b0 at −Z (viewer-left), b3 at +Z (viewer-right): correct, U runs 0…d.
         [0.0, h  ], [d,   h  ], [(1.0-s)*d, 0.0], [s*d, 0.0],
-        // Right   (b2, b1, t1, t2): U→Z, V same
-        [d,   h  ], [0.0, h  ], [s*d, 0.0], [(1.0-s)*d, 0.0],
+        // Right   (b2, b1, t1, t2): U→viewer-left(+Z)…viewer-right(−Z)
+        // b2 at +Z (viewer-left), b1 at −Z (viewer-right): U runs 0…d left-to-right.
+        [0.0, h  ], [d,   h  ], [(1.0-s)*d, 0.0], [s*d, 0.0],
     ];
 
     // Each face quad is two CCW triangles: (0,1,2) and (0,2,3) in face-local indices.
@@ -156,7 +167,14 @@ pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
-    let _ = mesh.generate_tangents();
+    // Tangent generation can fail for fully-tapered (taper=1) meshes because the
+    // degenerate top face has zero 3D area but non-zero UV area, which violates the
+    // mikktspace preconditions. Insert default tangents as a fallback so that
+    // normal-map materials can always bind ATTRIBUTE_TANGENT without crashing the
+    // PBR shader pipeline.
+    if mesh.generate_tangents().is_err() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0_f32, 0.0, 0.0, 1.0]; 24]);
+    }
     mesh
 }
 
@@ -263,11 +281,12 @@ mod tests {
         assert_eq!(uvs[6], [4.0, 2.0], "top t2 back-right");
         assert_eq!(uvs[7], [4.0, 0.0], "top t1 front-right");
 
-        // Front face (b1,b0,t0,t1): U→X, V: h=bottom, 0=top
-        assert_eq!(uvs[8], [4.0, 3.0], "front b1 right-bottom");
-        assert_eq!(uvs[9], [0.0, 3.0], "front b0 left-bottom");
-        assert_eq!(uvs[10], [0.0, 0.0], "front t0 left-top (taper=0)");
-        assert_eq!(uvs[11], [4.0, 0.0], "front t1 right-top (taper=0)");
+        // Front face (b1,b0,t0,t1): camera looks in +Z so right=−X.
+        // Viewer-left=b1(+X), viewer-right=b0(−X): U runs 0…w left-to-right.
+        assert_eq!(uvs[8], [0.0, 3.0], "front b1 viewer-left-bottom");
+        assert_eq!(uvs[9], [4.0, 3.0], "front b0 viewer-right-bottom");
+        assert_eq!(uvs[10], [4.0, 0.0], "front t0 viewer-right-top (taper=0)");
+        assert_eq!(uvs[11], [0.0, 0.0], "front t1 viewer-left-top (taper=0)");
 
         // Left face (b0,b3,t3,t0): U→Z, V: h=bottom, 0=top
         assert_eq!(uvs[16], [0.0, 3.0], "left b0 front-bottom");
