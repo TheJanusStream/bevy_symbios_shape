@@ -264,8 +264,8 @@ mod tests {
         assert_eq!(uvs[7], [4.0, 0.0], "top t1 front-right");
 
         // Front face (b1,b0,t0,t1): U→X, V: h=bottom, 0=top
-        assert_eq!(uvs[8],  [4.0, 3.0], "front b1 right-bottom");
-        assert_eq!(uvs[9],  [0.0, 3.0], "front b0 left-bottom");
+        assert_eq!(uvs[8], [4.0, 3.0], "front b1 right-bottom");
+        assert_eq!(uvs[9], [0.0, 3.0], "front b0 left-bottom");
         assert_eq!(uvs[10], [0.0, 0.0], "front t0 left-top (taper=0)");
         assert_eq!(uvs[11], [4.0, 0.0], "front t1 right-top (taper=0)");
 
@@ -289,8 +289,14 @@ mod tests {
         // Front face top verts collapse to centre (s=0.5): U ∈ [s*w, (1-s)*w] = [2, 2]
         let front_t0_u = uvs[10][0];
         let front_t1_u = uvs[11][0];
-        assert!((front_t0_u - 2.0).abs() < 1e-5, "front top-left U should be 2.0, got {front_t0_u}");
-        assert!((front_t1_u - 2.0).abs() < 1e-5, "front top-right U should be 2.0, got {front_t1_u}");
+        assert!(
+            (front_t0_u - 2.0).abs() < 1e-5,
+            "front top-left U should be 2.0, got {front_t0_u}"
+        );
+        assert!(
+            (front_t1_u - 2.0).abs() < 1e-5,
+            "front top-right U should be 2.0, got {front_t1_u}"
+        );
     }
 
     #[test]
