@@ -227,7 +227,8 @@ fn spawn_skyscraper(
     // ── 1. Massing & Setbacks ─────────────────────────────────────────────────
     interp.add_rule(
         "Lot",
-        parse_ops("Extrude(40) Split(Y) { 6: Podium | ~1: Tower }").unwrap(),
+        // Increase total extrusion to 48 to accommodate the 8m Spire inside the massing split
+        parse_ops("Extrude(48) Split(Y) { 6: Podium | ~1: TowerMass }").unwrap(),
     );
 
     interp.add_rule(
@@ -236,11 +237,17 @@ fn spawn_skyscraper(
     );
 
     interp.add_rule(
-        "Tower",
+        "TowerMass",
+        // Translate/Scale the bounding box first, then split it vertically into the Tower and Spire volumes
         parse_ops(
-            "Translate(1.2, 0.0, 1.2) Scale(0.8, 1.0, 0.8) Comp(Faces) { Top: Spire | Side: TowerFacade }",
+            "Translate(1.2, 0.0, 1.2) Scale(0.8, 1.0, 0.8) Split(Y) { ~1: Tower | 8: Spire }",
         )
         .unwrap(),
+    );
+
+    interp.add_rule(
+        "Tower",
+        parse_ops("Comp(Faces) { Top: FlatRoof | Side: TowerFacade }").unwrap(),
     );
 
     // ── 2. The Podium (Ground Level) ─────────────────────────────────────────
@@ -327,9 +334,9 @@ fn spawn_skyscraper(
 
     interp.add_rule(
         "Spire",
-        parse_ops("Extrude(8) Taper(1.0) Mat(\"Gold\") I(\"SpireMesh\")").unwrap(),
+        // No Extrude needed! It inherits a perfectly aligned Y-up volume from the split.
+        parse_ops("Taper(1.0) Mat(\"Gold\") I(\"SpireMesh\")").unwrap(),
     );
-
     // ── Root scope: 12m × 0m × 12m footprint at world origin ───────────────
     let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(12.0, 0.0, 12.0));
 
