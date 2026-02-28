@@ -61,7 +61,7 @@ impl Default for VillaState {
         Self {
             root: None,
             generation: 0,
-            rng_seed: 0xcafe_babe_1234_5678,
+            rng_seed: 42,
         }
     }
 }
@@ -107,14 +107,14 @@ fn rand_f32(rng: &mut u64, lo: f32, hi: f32) -> f32 {
 fn random_footprint(rng: &mut u64) -> FootprintConfig {
     // Minimum 16 m so that clamp(10.0, lot_x - 5.5) is always valid
     // (lot_x - 5.5 ≥ 10.5 when lot_x ≥ 16.0).
-    let lot_x = (rand_f64(rng, 16.0, 24.0) * 2.0).round() / 2.0; // 0.5 m steps
+    let lot_x = (rand_f64(rng, 16.0, 50.0) * 2.0).round() / 2.0; // 0.5 m steps
     // house takes 60–72 % of lot width; clamped so house ≥ 10, garage ≥ 5.5
-    let house_x = (lot_x * rand_f64(rng, 0.60, 0.72))
+    let house_x = (lot_x * rand_f64(rng, 0.60, 0.92))
         .round()
         .clamp(10.0, lot_x - 5.5);
     let garage_x = lot_x - house_x;
 
-    let lot_z = (rand_f64(rng, 12.0, 20.0) * 2.0).round() / 2.0;
+    let lot_z = (rand_f64(rng, 12.0, 30.0) * 2.0).round() / 2.0;
     // deck takes 2–5 m; house mass must be ≥ 8 m deep for the grammar to work
     let deck_z = rand_f64(rng, 2.0, (lot_z - 8.0).min(5.0)).round().max(2.0);
     // driveway 3–7 m; garage mass must be ≥ 3 m deep
