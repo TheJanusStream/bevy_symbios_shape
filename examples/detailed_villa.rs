@@ -455,20 +455,29 @@ fn build_interpreter(fp: &FootprintConfig) -> Interpreter {
     // ── 5. Roofs ─────────────────────────────────────────────────────────────
     interp.add_rule(
         "MainRoof",
-        parse_ops("Roof(Hip, 35, 0.6) { Slope: ShingleSlope }").unwrap(),
+        // Switched from Hip to Gable. Mapped the new GableEnd selector.
+        parse_ops("Roof(Gable, 35, 0.6) { Slope: ShingleSlope | GableEnd: GableWall }").unwrap(),
     );
     interp.add_rule(
         "ShingleSlope",
         parse_ops("Mat(\"Shingle\") I(\"RoofTile\")").unwrap(),
     );
     interp.add_rule(
+        "GableWall",
+        // A 2D plane (Z=0) with taper=1.0 forms a perfect triangle for the gable end.
+        parse_ops("Mat(\"Stucco\") I(\"Wall\")").unwrap(),
+    );
+
+    interp.add_rule(
         "GarageRoof",
-        parse_ops("Roof(Shed, 8, 0.2) { Slope: MetalSlope }").unwrap(),
+        // Modern flat roof extracted from the top face
+        parse_ops("Comp(Faces) { Top: FlatRoof }").unwrap(),
     );
     interp.add_rule(
-        "MetalSlope",
+        "FlatRoof",
         parse_ops("Mat(\"Metal\") I(\"GarageRoofTile\")").unwrap(),
     );
+
     interp.add_rule(
         "BeltCourse",
         parse_ops("Comp(Faces) { Side: BeltFace }").unwrap(),
@@ -477,16 +486,16 @@ fn build_interpreter(fp: &FootprintConfig) -> Interpreter {
         "BeltFace",
         parse_ops("Extrude(0.25) Mat(\"Concrete\") I(\"Trim\")").unwrap(),
     );
+
     interp.add_rule(
         "RoofFascia",
-        parse_ops(
-            "Translate(-0.6, 0, -0.6) Scale(1.12, 1.0, 1.12) Comp(Faces) { Side: FasciaFace }",
-        )
-        .unwrap(),
+        // Removed hardcoded Translate/Scale. Extract faces first.
+        parse_ops("Comp(Faces) { Side: FasciaFace }").unwrap(),
     );
     interp.add_rule(
         "FasciaFace",
-        parse_ops("Mat(\"Metal\") I(\"Fascia\")").unwrap(),
+        // Extruding a side-face pushes it outward along its normal, creating a perfect flush rim!
+        parse_ops("Extrude(0.2) Mat(\"Metal\") I(\"Fascia\")").unwrap(),
     );
 
     // ── 6. Facades ───────────────────────────────────────────────────────────
