@@ -17,6 +17,8 @@
 
 use bevy::{color::palettes::css::WHITE, prelude::*};
 use bevy_symbios_shape::prelude::*;
+use rand::{SeedableRng, rngs::StdRng};
+use symbios_genetics::Genotype;
 use bevy_symbios_texture::{
     SymbiosTexturePlugin,
     async_gen::{PendingTexture, TextureReady},
@@ -66,6 +68,16 @@ impl Default for VillaState {
     }
 }
 
+/// Stores mutable texture configs so they can be evolved on each left-click
+/// using [`Genotype::mutate`].
+#[derive(Resource)]
+struct VillaTextureConfigs {
+    brick: BrickConfig,
+    stucco: StuccoConfig,
+    concrete: ConcreteConfig,
+    shingle: ShingleConfig,
+}
+
 /// Parameterises the top-level grammar splits so the footprint can vary each
 /// generation.  All values are in metres.  Derived quantities:
 ///   house_z  = lot_z - deck_z
@@ -95,9 +107,6 @@ fn rand_f64(rng: &mut u64, lo: f64, hi: f64) -> f64 {
     lo + (bits as f64 / u64::MAX as f64) * (hi - lo)
 }
 
-fn rand_f32(rng: &mut u64, lo: f32, hi: f32) -> f32 {
-    rand_f64(rng, lo as f64, hi as f64) as f32
-}
 
 /// Generates a random footprint that satisfies all grammar split constraints.
 ///
@@ -130,23 +139,6 @@ fn random_footprint(rng: &mut u64) -> FootprintConfig {
     }
 }
 
-/// Generates a random `Color` for a masonry or roof material using HSL ranges
-/// chosen to stay within believable architectural bounds.
-fn random_mat_color(
-    rng: &mut u64,
-    hue_lo: f32,
-    hue_hi: f32,
-    sat_lo: f32,
-    sat_hi: f32,
-    lit_lo: f32,
-    lit_hi: f32,
-) -> Color {
-    Color::hsl(
-        rand_f32(rng, hue_lo, hue_hi),
-        rand_f32(rng, sat_lo, sat_hi),
-        rand_f32(rng, lit_lo, lit_hi),
-    )
-}
 
 fn main() {
     App::new()
@@ -217,6 +209,11 @@ fn setup_materials(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     // ── Brick (main house facade) ─────────────────────────────────────────────
+    let brick_cfg = BrickConfig {
+        aspect_ratio: 3.0,
+        color_brick: [0.45, 0.22, 0.15],
+        ..default()
+    };
     let brick = materials.add(StandardMaterial {
         base_color: Color::srgb(0.5, 0.25, 0.15),
         perceptual_roughness: 0.9,
@@ -224,19 +221,16 @@ fn setup_materials(
     });
     registry.register_material("Brick", brick.clone());
     commands.spawn((
-        PendingTexture::brick(
-            BrickConfig {
-                aspect_ratio: 3.0,
-                color_brick: [0.45, 0.22, 0.15],
-                ..default()
-            },
-            1024,
-            1024,
-        ),
+        PendingTexture::brick(brick_cfg.clone(), 1024, 1024),
         PendingMaterialTexture(brick.clone()),
     ));
 
     // ── Stucco (upper floor cladding) ─────────────────────────────────────────
+    let stucco_cfg = StuccoConfig {
+        roughness: 0.35,
+        color_base: [0.87, 0.83, 0.77],
+        ..default()
+    };
     let stucco = materials.add(StandardMaterial {
         base_color: Color::srgb(0.88, 0.84, 0.78),
         perceptual_roughness: 0.8,
@@ -244,19 +238,16 @@ fn setup_materials(
     });
     registry.register_material("Stucco", stucco.clone());
     commands.spawn((
-        PendingTexture::stucco(
-            StuccoConfig {
-                roughness: 0.35,
-                color_base: [0.87, 0.83, 0.77],
-                ..default()
-            },
-            1024,
-            1024,
-        ),
+        PendingTexture::stucco(stucco_cfg.clone(), 1024, 1024),
         PendingMaterialTexture(stucco.clone()),
     ));
 
     // ── Concrete (belt course, frames, coping) ────────────────────────────────
+    let concrete_cfg = ConcreteConfig {
+        formwork_lines: 3.0,
+        formwork_depth: 0.1,
+        ..default()
+    };
     let concrete = materials.add(StandardMaterial {
         base_color: Color::srgb(0.6, 0.6, 0.6),
         perceptual_roughness: 0.85,
@@ -264,19 +255,12 @@ fn setup_materials(
     });
     registry.register_material("Concrete", concrete.clone());
     commands.spawn((
-        PendingTexture::concrete(
-            ConcreteConfig {
-                formwork_lines: 3.0,
-                formwork_depth: 0.1,
-                ..default()
-            },
-            512,
-            512,
-        ),
+        PendingTexture::concrete(concrete_cfg.clone(), 512, 512),
         PendingMaterialTexture(concrete.clone()),
     ));
 
     // ── Shingle (hip roof) ────────────────────────────────────────────────────
+    let shingle_cfg = ShingleConfig::default();
     let shingle = materials.add(StandardMaterial {
         base_color: Color::srgb(0.2, 0.2, 0.25),
         perceptual_roughness: 0.8,
@@ -284,7 +268,7 @@ fn setup_materials(
     });
     registry.register_material("Shingle", shingle.clone());
     commands.spawn((
-        PendingTexture::shingle(ShingleConfig::default(), 1024, 1024),
+        PendingTexture::shingle(shingle_cfg.clone(), 1024, 1024),
         PendingMaterialTexture(shingle.clone()),
     ));
 
@@ -391,6 +375,12 @@ fn setup_materials(
         stucco,
         concrete,
         shingle,
+    });
+    commands.insert_resource(VillaTextureConfigs {
+        brick: brick_cfg,
+        stucco: stucco_cfg,
+        concrete: concrete_cfg,
+        shingle: shingle_cfg,
     });
 }
 
@@ -639,13 +629,14 @@ fn spawn_villa(
     }
 }
 
-/// Despawns the current villa, advances the generation counter, re-tints the
-/// four main materials with the next palette, then re-derives the grammar with
-/// the next footprint variant.
+/// Despawns the current villa, mutates the four main texture configs via
+/// [`Genotype::mutate`], spawns fresh async texture tasks, then re-derives the
+/// grammar with a new random footprint.
 fn mutate_on_click(
     mouse_input: Res<ButtonInput<MouseButton>>,
     mut commands: Commands,
     mut villa_state: ResMut<VillaState>,
+    mut tex_configs: ResMut<VillaTextureConfigs>,
     villa_mats: Res<VillaMaterials>,
     registry: Res<ShapeRegistry>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -663,27 +654,24 @@ fn mutate_on_click(
     villa_state.generation += 1;
     let generation = villa_state.generation;
 
-    // Copy the seed out so we can borrow `villa_state` again after RNG use.
-    let mut seed = villa_state.rng_seed;
+    // Seed a rand RNG from the current state and mutate each texture config.
+    let mut std_rng = StdRng::seed_from_u64(villa_state.rng_seed);
+    tex_configs.brick.mutate(&mut std_rng, 0.7);
+    tex_configs.stucco.mutate(&mut std_rng, 0.7);
+    tex_configs.concrete.mutate(&mut std_rng, 0.7);
+    tex_configs.shingle.mutate(&mut std_rng, 0.7);
 
-    // Re-tint the four visible materials with independent random HSL colours.
-    // Clearing base_color_texture makes the tint show immediately without
-    // waiting for new async texture tasks.
-    let new_colors = [
-        // brick:    warm–cool earthy hues, medium saturation, dark–mid lightness
-        random_mat_color(&mut seed, 0.0, 40.0, 0.35, 0.65, 0.22, 0.48),
-        // stucco:   near-neutral light tones (cream, white, pale grey/sage)
-        random_mat_color(&mut seed, 20.0, 80.0, 0.04, 0.28, 0.68, 0.93),
-        // concrete: very low saturation, mid lightness
-        random_mat_color(&mut seed, 0.0, 360.0, 0.00, 0.08, 0.42, 0.68),
-        // shingle:  dark, near-neutral (slate, terracotta, green-copper)
-        random_mat_color(&mut seed, 0.0, 360.0, 0.00, 0.30, 0.10, 0.35),
-    ];
+    // Apply the mutated primary color immediately and clear the old texture so
+    // the tint is visible while new async texture tasks complete.
+    let [br, bg, bb] = tex_configs.brick.color_brick;
+    let [sr, sg, sb] = tex_configs.stucco.color_base;
+    let [cr, cg, cb] = tex_configs.concrete.color_base;
+    let [hr, hg, hb] = tex_configs.shingle.color_tile;
     for (handle, color) in [
-        (&villa_mats.brick, new_colors[0]),
-        (&villa_mats.stucco, new_colors[1]),
-        (&villa_mats.concrete, new_colors[2]),
-        (&villa_mats.shingle, new_colors[3]),
+        (&villa_mats.brick, Color::srgb(br, bg, bb)),
+        (&villa_mats.stucco, Color::srgb(sr, sg, sb)),
+        (&villa_mats.concrete, Color::srgb(cr, cg, cb)),
+        (&villa_mats.shingle, Color::srgb(hr, hg, hb)),
     ] {
         if let Some(mat) = materials.get_mut(handle) {
             mat.base_color = color;
@@ -691,7 +679,27 @@ fn mutate_on_click(
         }
     }
 
-    // Re-derive and spawn with a randomly generated footprint.
+    // Spawn new async texture generation tasks with the mutated configs.
+    commands.spawn((
+        PendingTexture::brick(tex_configs.brick.clone(), 1024, 1024),
+        PendingMaterialTexture(villa_mats.brick.clone()),
+    ));
+    commands.spawn((
+        PendingTexture::stucco(tex_configs.stucco.clone(), 1024, 1024),
+        PendingMaterialTexture(villa_mats.stucco.clone()),
+    ));
+    commands.spawn((
+        PendingTexture::concrete(tex_configs.concrete.clone(), 512, 512),
+        PendingMaterialTexture(villa_mats.concrete.clone()),
+    ));
+    commands.spawn((
+        PendingTexture::shingle(tex_configs.shingle.clone(), 1024, 1024),
+        PendingMaterialTexture(villa_mats.shingle.clone()),
+    ));
+
+    // Advance splitmix64 to get a fresh footprint seed independent of std_rng.
+    let mut seed = villa_state.rng_seed;
+    splitmix64(&mut seed);
     let fp = random_footprint(&mut seed);
     villa_state.rng_seed = seed;
 
