@@ -633,7 +633,11 @@ fn build_interpreter() -> Interpreter {
 
     interp.add_rule(
         "GarageRoof",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Top: FlatRoof }").unwrap(),
+        symbios_shape::grammar::parse_ops("Comp(Faces) { Top: FlatRoof | Side: GarageFascia }").unwrap(),
+    );
+    interp.add_rule(
+        "GarageFascia",
+        symbios_shape::grammar::parse_ops("Extrude(0.1) Mat(\"Metal\") I(\"Fascia\")").unwrap(),
     );
     interp.add_rule(
         "FlatRoof",
@@ -655,7 +659,7 @@ fn build_interpreter() -> Interpreter {
     );
     interp.add_rule(
         "FasciaFace",
-        symbios_shape::grammar::parse_ops("Extrude(0.2) Mat(\"Metal\") I(\"Fascia\")").unwrap(),
+        symbios_shape::grammar::parse_ops("Extrude(0.05) Mat(\"Metal\") I(\"Fascia\")").unwrap(),
     );
 
     // ── 6. Facades ───────────────────────────────────────────────────────────
