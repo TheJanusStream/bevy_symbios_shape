@@ -18,11 +18,14 @@
 //! Run with:
 //!   cargo run --example detailed_villa
 
-use bevy::{color::palettes::css::WHITE, prelude::*};
+#[path = "support/common.rs"]
+mod common;
+
+use bevy::prelude::*;
 use bevy_symbios_shape::prelude::*;
 use bevy_symbios_texture::{
     SymbiosTexturePlugin,
-    async_gen::{PendingTexture, TextureReady},
+    async_gen::PendingTexture,
     bark::BarkConfig,
     brick::BrickConfig,
     concrete::ConcreteConfig,
@@ -33,16 +36,14 @@ use bevy_symbios_texture::{
     stucco::StuccoConfig,
     window::WindowConfig,
 };
+use common::{
+    MainCamera, OrbitConfig, PendingMaterialTexture, apply_textures, orbit_camera,
+    propagate_normalize, setup_lighting, sum_absolute_splits,
+};
 use rand::{SeedableRng, rngs::StdRng};
 use symbios_genetics::Genotype;
 use symbios_shape::genetics::ShapeGenotype;
 use symbios_shape::{Interpreter, Quat as DQuat, Scope, Vec3 as DVec3};
-
-#[derive(Component)]
-struct PendingMaterialTexture(Handle<StandardMaterial>);
-
-#[derive(Component)]
-struct MainCamera;
 
 /// Stores handles to the most visually prominent materials so they can be
 /// re-tinted on each mutation without regenerating async textures.
@@ -87,236 +88,10 @@ const INITIAL_LOT_SCOPE: DVec3 = DVec3::new(20.0, 0.0, 16.0);
 /// sums as the scope dimensions.  This means the scope always tracks the
 /// grammar rather than being a fixed constant that drifted splits can exceed.
 fn scope_from_genotype(genotype: &ShapeGenotype) -> DVec3 {
-    use symbios_shape::{ShapeOp, SplitSize};
-
-    fn abs_sum(genotype: &ShapeGenotype, rule: &str) -> f64 {
-        genotype
-            .rules
-            .get(rule)
-            .and_then(|vs| vs.first())
-            .and_then(|v| {
-                v.ops.iter().find_map(|op| {
-                    if let ShapeOp::Split { slots, .. } = op {
-                        let s: f64 = slots
-                            .iter()
-                            .map(|sl| match sl.size {
-                                SplitSize::Absolute(v) => v,
-                                _ => 0.0,
-                            })
-                            .sum();
-                        (s > 0.0).then_some(s)
-                    } else {
-                        None
-                    }
-                })
-            })
-            .unwrap_or(0.0)
-    }
-
-    let lot_x = abs_sum(genotype, "Lot").max(1.0);
-    let house_z = abs_sum(genotype, "HouseMass").max(1.0);
-    let garage_z = abs_sum(genotype, "GarageMass").max(1.0);
+    let lot_x = sum_absolute_splits(genotype, "Lot").max(1.0);
+    let house_z = sum_absolute_splits(genotype, "HouseMass").max(1.0);
+    let garage_z = sum_absolute_splits(genotype, "GarageMass").max(1.0);
     DVec3::new(lot_x, 0.0, house_z.max(garage_z))
-}
-
-/// Propagates the bounding scope from the grammar root down to every reachable
-/// rule, normalising any `Split` whose `Absolute` slot sum would exceed the
-/// available dimension.
-///
-/// Unlike a simple same-rule `Extrude+Split` check, this function tracks how
-/// the scope evolves *across* rule boundaries — through [`ShapeOp::Extrude`],
-/// [`ShapeOp::Split`] child rules, [`ShapeOp::Comp`] face scopes, and
-/// [`ShapeOp::Repeat`] tile scopes — so that interior rules like
-/// `PictureWindow` or `StandardWindowBrick` are normalised against the *actual*
-/// parent scope they will receive at derivation time.
-///
-/// The BFS re-visits a rule whenever a tighter scope is encountered, ensuring
-/// that cascading constraints (e.g., a shrunken extrude height shrinks a slot
-/// which shrinks a face scope which shrinks a window split) propagate fully.
-fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3) {
-    use std::collections::{HashMap, VecDeque};
-    use symbios_shape::ops::{CompTarget, FaceSelector};
-    use symbios_shape::{Axis, ShapeOp, SplitSize};
-
-    // (rule_name, avail_x, avail_y, avail_z)
-    let mut queue: VecDeque<(String, f64, f64, f64)> = VecDeque::new();
-    // Track the minimum (tightest) scope seen per rule to avoid redundant work.
-    let mut min_scope: HashMap<String, (f64, f64, f64)> = HashMap::new();
-
-    // The Lot rule receives a flat 2-D footprint (Y = 0) whose X and Z are
-    // determined by the grammar's own top-level splits.
-    queue.push_back(("Lot".to_string(), lot.x, 0.0, lot.z));
-
-    while let Some((rule_name, avail_x, avail_y, avail_z)) = queue.pop_front() {
-        // Skip if we've already processed this rule with an equally-tight or
-        // tighter scope in every dimension.
-        let new_or_tighter = match min_scope.get(&rule_name) {
-            None => true,
-            Some(&(mx, my, mz)) => avail_x < mx || avail_y < my || avail_z < mz,
-        };
-        if !new_or_tighter {
-            continue;
-        }
-        let entry = min_scope
-            .entry(rule_name.clone())
-            .or_insert((avail_x, avail_y, avail_z));
-        entry.0 = entry.0.min(avail_x);
-        entry.1 = entry.1.min(avail_y);
-        entry.2 = entry.2.min(avail_z);
-
-        // Clone the ops so we can mutably borrow the genotype for normalisation
-        // inside the loop without fighting the borrow checker.
-        let ops = genotype
-            .rules
-            .get(&rule_name)
-            .and_then(|vs| vs.first())
-            .map(|v| v.ops.clone())
-            .unwrap_or_default();
-
-        // Local scope evolves as we walk the op sequence (Extrude updates Y).
-        let sx = avail_x;
-        let mut sy = avail_y;
-        let sz = avail_z;
-
-        for (i, op) in ops.iter().enumerate() {
-            match op {
-                ShapeOp::Extrude(h) => sy = *h,
-
-                ShapeOp::Split { axis, .. } => {
-                    let dim = match axis {
-                        Axis::X => sx,
-                        Axis::Y => sy,
-                        Axis::Z => sz,
-                    };
-
-                    // Scale absolute slots down if their sum exceeds the dimension.
-                    if let Some(variants) = genotype.rules.get_mut(&rule_name) {
-                        if let Some(variant) = variants.first_mut() {
-                            if let ShapeOp::Split { ref mut slots, .. } = variant.ops[i] {
-                                let abs_sum: f64 = slots
-                                    .iter()
-                                    .map(|s| match s.size {
-                                        SplitSize::Absolute(v) => v,
-                                        _ => 0.0,
-                                    })
-                                    .sum();
-                                if abs_sum > dim {
-                                    let scale = dim / abs_sum * 0.95;
-                                    for slot in slots.iter_mut() {
-                                        if let SplitSize::Absolute(ref mut v) = slot.size {
-                                            *v = (*v * scale).max(0.1);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Re-read the (possibly updated) slots to compute child scopes.
-                    let slots = genotype
-                        .rules
-                        .get(&rule_name)
-                        .and_then(|vs| vs.first())
-                        .and_then(|v| {
-                            if let ShapeOp::Split { slots, .. } = &v.ops[i] {
-                                Some(slots.clone())
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or_default();
-
-                    let abs_total: f64 = slots
-                        .iter()
-                        .map(|s| match s.size {
-                            SplitSize::Absolute(v) => v,
-                            _ => 0.0,
-                        })
-                        .sum();
-                    let float_weight: f64 = slots
-                        .iter()
-                        .map(|s| match s.size {
-                            SplitSize::Floating(v) => v,
-                            _ => 0.0,
-                        })
-                        .sum();
-                    let float_space = (dim - abs_total).max(0.0);
-
-                    for slot in &slots {
-                        let child_dim = match slot.size {
-                            SplitSize::Absolute(v) => v,
-                            SplitSize::Floating(v) => {
-                                if float_weight > 0.0 {
-                                    v / float_weight * float_space
-                                } else {
-                                    0.0
-                                }
-                            }
-                            SplitSize::Relative(v) => v * dim,
-                        };
-                        if child_dim <= 0.0 {
-                            continue;
-                        }
-                        let (cx, cy, cz) = match axis {
-                            Axis::X => (child_dim, sy, sz),
-                            Axis::Y => (sx, child_dim, sz),
-                            Axis::Z => (sx, sy, child_dim),
-                        };
-                        queue.push_back((slot.rule.clone(), cx, cy, cz));
-                    }
-                }
-
-                ShapeOp::Comp(CompTarget::Faces(cases)) => {
-                    for case in cases {
-                        // Map each face selector to its 2-D face scope dimensions.
-                        // Front/Back faces: width = scope X, height = scope Y.
-                        // Left/Right faces: width = scope Z (depth), height = scope Y.
-                        // Top/Bottom faces: width = scope X, height = scope Z.
-                        // Side (all vertical): conservative minimum of X and Z.
-                        let (fx, fy) = match case.selector {
-                            FaceSelector::Front | FaceSelector::Back => (sx, sy),
-                            FaceSelector::Left | FaceSelector::Right => (sz, sy),
-                            FaceSelector::Top | FaceSelector::Bottom => (sx, sz),
-                            FaceSelector::Side | FaceSelector::All => (sx.min(sz), sy),
-                        };
-                        queue.push_back((case.rule.clone(), fx, fy, 0.0));
-                    }
-                }
-
-                ShapeOp::Repeat {
-                    axis,
-                    tile_size,
-                    rule,
-                } => {
-                    let (rx, ry, rz) = match axis {
-                        Axis::X => (*tile_size, sy, sz),
-                        Axis::Y => (sx, *tile_size, sz),
-                        Axis::Z => (sx, sy, *tile_size),
-                    };
-                    queue.push_back((rule.clone(), rx, ry, rz));
-                }
-
-                ShapeOp::Rule(name) => {
-                    queue.push_back((name.clone(), sx, sy, sz));
-                }
-
-                // Roof and Offset face scopes are complex to derive exactly;
-                // pass the current scope as a conservative upper bound.
-                ShapeOp::Roof { cases, .. } => {
-                    for case in cases {
-                        queue.push_back((case.rule.clone(), sx, sy, sz));
-                    }
-                }
-                ShapeOp::Offset { cases, .. } => {
-                    for case in cases {
-                        queue.push_back((case.rule.clone(), sx, sy, sz));
-                    }
-                }
-
-                _ => {}
-            }
-        }
-    }
 }
 
 fn main() {
@@ -325,7 +100,7 @@ fn main() {
         .init_resource::<VillaState>()
         .add_systems(
             Startup,
-            (setup_scene, (setup_materials, spawn_villa).chain()),
+            (setup_lighting, setup_scene, (setup_materials, spawn_villa).chain()),
         )
         .add_systems(Update, (orbit_camera, apply_textures, mutate_on_click))
         .run();
@@ -336,28 +111,16 @@ fn setup_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.insert_resource(GlobalAmbientLight {
-        color: WHITE.into(),
-        brightness: 800.0,
-        ..default()
+    commands.insert_resource(OrbitConfig {
+        target: Vec3::new(8.0, 5.0, 7.0),
+        radius: 35.0,
+        height: 12.0,
+        period_secs: 40.0,
     });
 
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(25.0, 15.0, 28.0).looking_at(Vec3::new(8.0, 4.0, 7.0), Vec3::Y),
-        MainCamera,
-    ));
+    commands.spawn((Camera3d::default(), MainCamera));
 
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 12_000.0,
-            shadows_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(20.0, 35.0, -15.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-
-    // Grass lawn
+    // Grass lawn centered on the lot footprint (20 × 16 at origin → centre ≈ 8, 0, 7)
     let grass = materials.add(StandardMaterial {
         base_color: Color::srgb(0.2, 0.35, 0.15),
         perceptual_roughness: 0.9,
@@ -368,18 +131,6 @@ fn setup_scene(
         MeshMaterial3d(grass),
         Transform::from_xyz(8.0, 0.0, 7.0),
     ));
-}
-
-fn orbit_camera(time: Res<Time>, mut query: Query<&mut Transform, With<MainCamera>>) {
-    let angle = time.elapsed_secs() * std::f32::consts::TAU / 40.0;
-    let radius = 35.0_f32;
-    let height = 12.0_f32;
-    let target = Vec3::new(8.0, 5.0, 7.0);
-    for mut transform in &mut query {
-        let x = target.x + radius * angle.cos();
-        let z = target.z + radius * angle.sin();
-        *transform = Transform::from_xyz(x, height, z).looking_at(target, Vec3::Y);
-    }
 }
 
 fn setup_materials(
@@ -852,7 +603,6 @@ fn mutate_on_click(
         return;
     }
 
-    // Despawn the old hierarchy (entity + all children).
     if let Some(root) = villa_state.root.take() {
         commands.entity(root).despawn();
     }
@@ -868,8 +618,6 @@ fn mutate_on_click(
         return;
     };
     genotype.mutate(&mut rng, 0.4);
-    // Compute the lot scope from the grammar's own top-level split sums, then
-    // propagate scope constraints downward so every interior Split is valid.
     let scope = scope_from_genotype(genotype);
     propagate_normalize(genotype, scope);
     let interp = genotype.to_interpreter();
@@ -886,7 +634,6 @@ fn mutate_on_click(
     let [cr, cg, cb] = tex_configs.concrete.color_base;
     let [hr, hg, hb] = tex_configs.shingle.color_tile;
 
-    // Separate brick from the standard loop to update its specific UV stretch
     for (handle, color) in [
         (&villa_mats.stucco, Color::srgb(sr, sg, sb)),
         (&villa_mats.concrete, Color::srgb(cr, cg, cb)),
@@ -905,7 +652,6 @@ fn mutate_on_click(
         mat.uv_transform = bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0));
     }
 
-    // Spawn new async texture generation tasks with the mutated configs.
     commands.spawn((
         PendingTexture::brick(tex_configs.brick.clone(), 1024, 1024),
         PendingMaterialTexture(villa_mats.brick.clone()),
@@ -941,22 +687,5 @@ fn mutate_on_click(
             villa_state.root = Some(entity);
         }
         Err(e) => error!("Derivation failed on mutation: {e}"),
-    }
-}
-
-/// Applies generated albedo + normal + ORM textures to their target material once ready.
-fn apply_textures(
-    mut commands: Commands,
-    ready_q: Query<(Entity, &TextureReady, &PendingMaterialTexture)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    for (entity, ready, PendingMaterialTexture(mat_handle)) in &ready_q {
-        if let Some(mat) = materials.get_mut(mat_handle) {
-            mat.base_color_texture = Some(ready.0.albedo.clone());
-            mat.normal_map_texture = Some(ready.0.normal.clone());
-            mat.metallic_roughness_texture = Some(ready.0.roughness.clone());
-            mat.occlusion_texture = Some(ready.0.roughness.clone());
-        }
-        commands.entity(entity).despawn();
     }
 }
