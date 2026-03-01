@@ -5,21 +5,6 @@
 //! #[path = "support/common.rs"]
 //! mod common;
 //! ```
-//!
-//! ## Typical setup
-//!
-//! ```rust,ignore
-//! App::new()
-//!     .add_plugins(...)
-//!     .init_resource::<BuildingState>()
-//!     .insert_resource(MutationConfig { root_rule: "Lot".into(), ..default() })
-//!     .insert_resource(InterpreterFactory(Box::new(build_interpreter)))
-//!     .insert_resource(ScopeComputer(Box::new(compute_scope)))
-//!     .add_event::<MutationOccurred>()
-//!     .add_systems(Startup, (setup_lighting, setup_scene, (setup_materials, spawn_building).chain()))
-//!     .add_systems(Update, (orbit_camera, apply_textures, mutate_on_click, handle_your_textures))
-//!     .run();
-//! ```
 #![allow(dead_code)]
 
 use bevy::{color::palettes::css::WHITE, prelude::*};
@@ -30,7 +15,7 @@ use symbios_genetics::Genotype;
 use symbios_shape::{
     Axis, Interpreter, Quat as DQuat, Scope, ShapeOp, SplitSize, Vec3 as DVec3,
     genetics::ShapeGenotype,
-    ops::{CompTarget, FaceSelector},
+    ops::{CompTarget, FaceSelector, OffsetSelector},
 };
 
 // ── Components ────────────────────────────────────────────────────────────────
@@ -46,17 +31,11 @@ pub struct MainCamera;
 // ── Resources ─────────────────────────────────────────────────────────────────
 
 /// Controls the parameters of [`orbit_camera`].
-///
-/// Insert this resource in your scene-setup system before [`orbit_camera`] runs.
 #[derive(Resource)]
 pub struct OrbitConfig {
-    /// World-space point the camera looks at and orbits around.
     pub target: Vec3,
-    /// Horizontal distance from target.
     pub radius: f32,
-    /// Fixed camera height.
     pub height: f32,
-    /// Seconds for one full revolution.
     pub period_secs: f32,
 }
 
@@ -72,28 +51,18 @@ impl Default for OrbitConfig {
 }
 
 /// Tracks the live building entity and the grammar genotype between mutations.
-///
-/// Initialise with [`App::init_resource`] in your `main()`.
 #[derive(Resource, Default)]
 pub struct BuildingState {
-    /// The root entity of the currently spawned building hierarchy.
     pub root: Option<Entity>,
-    /// Monotonically increasing mutation counter; also used as the RNG seed.
     pub generation: u64,
-    /// The current grammar genotype, evolved on every left-click.
     pub genotype: Option<ShapeGenotype>,
 }
 
 /// Parameters for the click-driven mutation loop.
-///
-/// Insert this resource in your `main()` before [`mutate_on_click`] runs.
 #[derive(Resource)]
 pub struct MutationConfig {
-    /// Mutation strength passed to [`ShapeGenotype::mutate`] (0 = none, 1 = max).
     pub grammar_strength: f32,
-    /// Top-level grammar rule that receives the lot footprint scope.
     pub root_rule: String,
-    /// Mouse button that triggers a mutation.
     pub trigger_button: MouseButton,
 }
 
@@ -108,23 +77,10 @@ impl Default for MutationConfig {
 }
 
 /// A factory closure that constructs the initial [`Interpreter`] from scratch.
-///
-/// Called once by [`spawn_building`] at startup.
-/// Example: `InterpreterFactory(Box::new(build_interpreter))`
 #[derive(Resource)]
 pub struct InterpreterFactory(pub Box<dyn Fn() -> Interpreter + Send + Sync>);
 
 /// A closure that computes the bounding lot scope from the current genotype.
-///
-/// Called by [`spawn_building`] and [`mutate_on_click`] to obtain the footprint
-/// scope for the derivation. Example:
-/// ```rust,ignore
-/// ScopeComputer(Box::new(|g| DVec3::new(
-///     sum_absolute_splits(g, "Lot").max(1.0),
-///     0.0,
-///     sum_absolute_splits(g, "MainMass").max(1.0),
-/// )))
-/// ```
 #[derive(Resource)]
 pub struct ScopeComputer(pub Box<dyn Fn(&ShapeGenotype) -> DVec3 + Send + Sync>);
 
@@ -158,13 +114,11 @@ pub fn orbit_camera(
     for mut transform in &mut query {
         let x = config.target.x + config.radius * angle.cos();
         let z = config.target.z + config.radius * angle.sin();
-        *transform =
-            Transform::from_xyz(x, config.height, z).looking_at(config.target, Vec3::Y);
+        *transform = Transform::from_xyz(x, config.height, z).looking_at(config.target, Vec3::Y);
     }
 }
 
 /// Applies generated albedo / normal / ORM textures to their target material
-/// once the async generation task completes, then despawns the task entity.
 pub fn apply_textures(
     mut commands: Commands,
     ready_q: Query<(Entity, &TextureReady, &PendingMaterialTexture)>,
@@ -181,10 +135,7 @@ pub fn apply_textures(
     }
 }
 
-/// Derives the initial building from [`InterpreterFactory`] and stores the
-/// resulting [`ShapeGenotype`] in [`BuildingState`] for subsequent mutations.
-///
-/// Add to `Startup` after your material-registration system.
+/// Derives the initial building from [`InterpreterFactory`] and stores the genotype.
 pub fn spawn_building(
     mut commands: Commands,
     factory: Res<InterpreterFactory>,
@@ -202,7 +153,14 @@ pub fn spawn_building(
     state.genotype = Some(genotype);
 
     let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, scope);
-    match commands.spawn_shape(&interp, footprint, &config.root_rule, &registry, &mut meshes, &mut materials) {
+    match commands.spawn_shape(
+        &interp,
+        footprint,
+        &config.root_rule,
+        &registry,
+        &mut meshes,
+        &mut materials,
+    ) {
         Ok(entity) => {
             info!("Spawned building (Entity {:?})", entity);
             state.root = Some(entity);
@@ -212,12 +170,6 @@ pub fn spawn_building(
 }
 
 /// Despawns the current building, mutates the grammar genotype, and re-derives
-/// a new building.
-///
-/// Triggered by the mouse button configured in [`MutationConfig::trigger_button`].
-/// Example-specific post-mutation work (e.g. texture evolution) should run in a
-/// separate system that watches [`BuildingState::generation`] for changes —
-/// compare it to a locally-stored `last_generation` each frame and act when they differ.
 pub fn mutate_on_click(
     mouse_input: Res<ButtonInput<MouseButton>>,
     mut commands: Commands,
@@ -251,9 +203,19 @@ pub fn mutate_on_click(
     let interp = genotype.to_interpreter();
 
     let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, scope);
-    match commands.spawn_shape(&interp, footprint, &config.root_rule, &registry, &mut meshes, &mut materials) {
+    match commands.spawn_shape(
+        &interp,
+        footprint,
+        &config.root_rule,
+        &registry,
+        &mut meshes,
+        &mut materials,
+    ) {
         Ok(entity) => {
-            info!("Mutated building to generation {} (Entity {:?})", generation, entity);
+            info!(
+                "Mutated building to generation {} (Entity {:?})",
+                generation, entity
+            );
             state.root = Some(entity);
         }
         Err(e) => error!("Derivation failed on mutation: {e}"),
@@ -263,10 +225,6 @@ pub fn mutate_on_click(
 // ── Grammar utilities ─────────────────────────────────────────────────────────
 
 /// Sums the `Absolute` slot sizes in the first variant of `rule`.
-///
-/// Returns `0.0` if the rule is absent or has no `Split` op.
-/// Use this in your [`ScopeComputer`] closure to derive scope dimensions from
-/// top-level grammar splits.
 pub fn sum_absolute_splits(genotype: &ShapeGenotype, rule: &str) -> f64 {
     genotype
         .rules
@@ -293,16 +251,8 @@ pub fn sum_absolute_splits(genotype: &ShapeGenotype, rule: &str) -> f64 {
 
 /// Propagates a bounding scope from `root_rule` down through every reachable
 /// rule via BFS, normalising any `Split` whose `Absolute` slot sum would
-/// exceed the available dimension.
-///
-/// Tracks scope evolution across rule boundaries through `Extrude`, `Split`,
-/// `Comp(Faces)`, and `Repeat` ops. Re-visits a rule whenever a tighter scope
-/// is seen so cascading constraints propagate fully.
-pub fn propagate_normalize(
-    genotype: &mut ShapeGenotype,
-    lot: DVec3,
-    root_rule: &str,
-) {
+/// exceed the available dimension. Traverses ALL stochastic variants.
+pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: &str) {
     use std::collections::{HashMap, VecDeque};
 
     let mut queue: VecDeque<(String, f64, f64, f64)> = VecDeque::new();
@@ -325,140 +275,168 @@ pub fn propagate_normalize(
         entry.1 = entry.1.min(avail_y);
         entry.2 = entry.2.min(avail_z);
 
-        let ops = genotype
+        // Fetch variant count so we can iterate over all stochastic branches
+        let variants_count = genotype
             .rules
             .get(&rule_name)
-            .and_then(|vs| vs.first())
-            .map(|v| v.ops.clone())
-            .unwrap_or_default();
+            .map(|vs| vs.len())
+            .unwrap_or(0);
 
-        let sx = avail_x;
-        let mut sy = avail_y;
-        let sz = avail_z;
+        for v_idx in 0..variants_count {
+            let ops = genotype.rules.get(&rule_name).unwrap()[v_idx].ops.clone();
 
-        for (i, op) in ops.iter().enumerate() {
-            match op {
-                ShapeOp::Extrude(h) => sy = *h,
+            let mut sx = avail_x;
+            let mut sy = avail_y;
+            let mut sz = avail_z;
 
-                ShapeOp::Split { axis, .. } => {
-                    let dim = match axis {
-                        Axis::X => sx,
-                        Axis::Y => sy,
-                        Axis::Z => sz,
-                    };
+            for (i, op) in ops.iter().enumerate() {
+                match op {
+                    ShapeOp::Extrude(h) => sy = *h,
 
-                    if let Some(variants) = genotype.rules.get_mut(&rule_name) {
-                        if let Some(variant) = variants.first_mut() {
-                            if let ShapeOp::Split { ref mut slots, .. } = variant.ops[i] {
-                                let abs_sum: f64 = slots
-                                    .iter()
-                                    .map(|s| match s.size {
-                                        SplitSize::Absolute(v) => v,
-                                        _ => 0.0,
-                                    })
-                                    .sum();
-                                if abs_sum > dim {
-                                    let scale = dim / abs_sum * 0.95;
-                                    for slot in slots.iter_mut() {
-                                        if let SplitSize::Absolute(ref mut v) = slot.size {
-                                            *v = (*v * scale).max(0.1);
-                                        }
+                    ShapeOp::Scale(v) => {
+                        sx *= v.x;
+                        sy *= v.y;
+                        sz *= v.z;
+                    }
+
+                    ShapeOp::Split { axis, .. } => {
+                        let dim = match axis {
+                            Axis::X => sx,
+                            Axis::Y => sy,
+                            Axis::Z => sz,
+                        };
+
+                        // We need mutable access to the specific variant's ops
+                        let mut slots = if let ShapeOp::Split { slots, .. } = &ops[i] {
+                            slots.clone()
+                        } else {
+                            continue;
+                        };
+
+                        let mut abs_sum: f64 = slots
+                            .iter()
+                            .map(|s| match s.size {
+                                SplitSize::Absolute(v) => v,
+                                _ => 0.0,
+                            })
+                            .sum();
+
+                        if abs_sum > dim {
+                            let scale = dim / abs_sum * 0.95;
+                            for slot in slots.iter_mut() {
+                                if let SplitSize::Absolute(ref mut v) = slot.size {
+                                    *v = (*v * scale).max(0.01);
+                                }
+                            }
+                            // Write changes back to genotype
+                            if let Some(variants) = genotype.rules.get_mut(&rule_name) {
+                                if let ShapeOp::Split {
+                                    slots: ref mut v_slots,
+                                    ..
+                                } = variants[v_idx].ops[i]
+                                {
+                                    *v_slots = slots.clone();
+                                }
+                            }
+
+                            // Recompute abs_sum for pushing children
+                            abs_sum = slots
+                                .iter()
+                                .map(|s| match s.size {
+                                    SplitSize::Absolute(v) => v,
+                                    _ => 0.0,
+                                })
+                                .sum();
+                        }
+
+                        let float_weight: f64 = slots
+                            .iter()
+                            .map(|s| match s.size {
+                                SplitSize::Floating(v) => v,
+                                _ => 0.0,
+                            })
+                            .sum();
+                        let float_space = (dim - abs_sum).max(0.0);
+
+                        for slot in &slots {
+                            let child_dim = match slot.size {
+                                SplitSize::Absolute(v) => v,
+                                SplitSize::Floating(v) => {
+                                    if float_weight > 0.0 {
+                                        v / float_weight * float_space
+                                    } else {
+                                        0.0
                                     }
                                 }
+                                SplitSize::Relative(v) => v * dim,
+                            };
+                            if child_dim <= 0.0 {
+                                continue;
                             }
+                            let (cx, cy, cz) = match axis {
+                                Axis::X => (child_dim, sy, sz),
+                                Axis::Y => (sx, child_dim, sz),
+                                Axis::Z => (sx, sy, child_dim),
+                            };
+                            queue.push_back((slot.rule.clone(), cx, cy, cz));
                         }
                     }
 
-                    let slots = genotype
-                        .rules
-                        .get(&rule_name)
-                        .and_then(|vs| vs.first())
-                        .and_then(|v| {
-                            if let ShapeOp::Split { slots, .. } = &v.ops[i] {
-                                Some(slots.clone())
+                    ShapeOp::Comp(CompTarget::Faces(cases)) => {
+                        for case in cases {
+                            let (fx, fy) = match case.selector {
+                                FaceSelector::Front | FaceSelector::Back => (sx, sy),
+                                FaceSelector::Left | FaceSelector::Right => (sz, sy),
+                                FaceSelector::Top | FaceSelector::Bottom => (sx, sz),
+                                FaceSelector::Side | FaceSelector::All => (sx.min(sz), sy),
+                            };
+                            queue.push_back((case.rule.clone(), fx, fy, 0.0));
+                        }
+                    }
+
+                    ShapeOp::Repeat {
+                        axis,
+                        tile_size,
+                        rule,
+                    } => {
+                        let (rx, ry, rz) = match axis {
+                            Axis::X => (*tile_size, sy, sz),
+                            Axis::Y => (sx, *tile_size, sz),
+                            Axis::Z => (sx, sy, *tile_size),
+                        };
+                        queue.push_back((rule.clone(), rx, ry, rz));
+                    }
+
+                    ShapeOp::Rule(name) => {
+                        queue.push_back((name.clone(), sx, sy, sz));
+                    }
+
+                    ShapeOp::Roof { cases, .. } => {
+                        for case in cases {
+                            queue.push_back((case.rule.clone(), sx, sy, sz));
+                        }
+                    }
+
+                    ShapeOp::Offset { distance, cases } => {
+                        let inset = -*distance;
+                        let mut inner_x = sx;
+                        let mut inner_y = sy;
+                        if inset > 0.0 {
+                            inner_x = (sx - 2.0 * inset).max(0.1);
+                            inner_y = (sy - 2.0 * inset).max(0.1);
+                        }
+
+                        for case in cases {
+                            if case.selector == OffsetSelector::Inside {
+                                queue.push_back((case.rule.clone(), inner_x, inner_y, sz));
                             } else {
-                                None
+                                queue.push_back((case.rule.clone(), sx, sy, sz));
                             }
-                        })
-                        .unwrap_or_default();
-
-                    let abs_total: f64 = slots
-                        .iter()
-                        .map(|s| match s.size {
-                            SplitSize::Absolute(v) => v,
-                            _ => 0.0,
-                        })
-                        .sum();
-                    let float_weight: f64 = slots
-                        .iter()
-                        .map(|s| match s.size {
-                            SplitSize::Floating(v) => v,
-                            _ => 0.0,
-                        })
-                        .sum();
-                    let float_space = (dim - abs_total).max(0.0);
-
-                    for slot in &slots {
-                        let child_dim = match slot.size {
-                            SplitSize::Absolute(v) => v,
-                            SplitSize::Floating(v) => {
-                                if float_weight > 0.0 {
-                                    v / float_weight * float_space
-                                } else {
-                                    0.0
-                                }
-                            }
-                            SplitSize::Relative(v) => v * dim,
-                        };
-                        if child_dim <= 0.0 {
-                            continue;
                         }
-                        let (cx, cy, cz) = match axis {
-                            Axis::X => (child_dim, sy, sz),
-                            Axis::Y => (sx, child_dim, sz),
-                            Axis::Z => (sx, sy, child_dim),
-                        };
-                        queue.push_back((slot.rule.clone(), cx, cy, cz));
                     }
-                }
 
-                ShapeOp::Comp(CompTarget::Faces(cases)) => {
-                    for case in cases {
-                        let (fx, fy) = match case.selector {
-                            FaceSelector::Front | FaceSelector::Back => (sx, sy),
-                            FaceSelector::Left | FaceSelector::Right => (sz, sy),
-                            FaceSelector::Top | FaceSelector::Bottom => (sx, sz),
-                            FaceSelector::Side | FaceSelector::All => (sx.min(sz), sy),
-                        };
-                        queue.push_back((case.rule.clone(), fx, fy, 0.0));
-                    }
+                    _ => {}
                 }
-
-                ShapeOp::Repeat { axis, tile_size, rule } => {
-                    let (rx, ry, rz) = match axis {
-                        Axis::X => (*tile_size, sy, sz),
-                        Axis::Y => (sx, *tile_size, sz),
-                        Axis::Z => (sx, sy, *tile_size),
-                    };
-                    queue.push_back((rule.clone(), rx, ry, rz));
-                }
-
-                ShapeOp::Rule(name) => {
-                    queue.push_back((name.clone(), sx, sy, sz));
-                }
-
-                ShapeOp::Roof { cases, .. } => {
-                    for case in cases {
-                        queue.push_back((case.rule.clone(), sx, sy, sz));
-                    }
-                }
-                ShapeOp::Offset { cases, .. } => {
-                    for case in cases {
-                        queue.push_back((case.rule.clone(), sx, sy, sz));
-                    }
-                }
-
-                _ => {}
             }
         }
     }
