@@ -37,13 +37,13 @@ use bevy_symbios_texture::{
     window::WindowConfig,
 };
 use common::{
-    MainCamera, OrbitConfig, PendingMaterialTexture, apply_textures, orbit_camera,
-    propagate_normalize, setup_lighting, sum_absolute_splits,
+    BuildingState, InterpreterFactory, MainCamera, MutationConfig, OrbitConfig,
+    PendingMaterialTexture, ScopeComputer, apply_textures, mutate_on_click, orbit_camera,
+    setup_lighting, spawn_building, sum_absolute_splits,
 };
 use rand::{SeedableRng, rngs::StdRng};
 use symbios_genetics::Genotype;
-use symbios_shape::genetics::ShapeGenotype;
-use symbios_shape::{Interpreter, Quat as DQuat, Scope, Vec3 as DVec3};
+use symbios_shape::{Interpreter, Vec3 as DVec3, genetics::ShapeGenotype};
 
 /// Stores handles to the most visually prominent materials so they can be
 /// re-tinted on each mutation without regenerating async textures.
@@ -55,17 +55,14 @@ struct VillaMaterials {
     shingle: Handle<StandardMaterial>,
 }
 
-/// Tracks the current villa root entity, the current grammar genotype, and
-/// the mutation generation counter.
+/// Tracks which [`BuildingState::generation`] the texture mutation last ran for,
+/// so [`handle_texture_mutation`] can detect when a new mutation has occurred.
 #[derive(Resource, Default)]
-struct VillaState {
-    root: Option<Entity>,
-    generation: u64,
-    genotype: Option<ShapeGenotype>,
+struct TextureMutationTracker {
+    last_generation: u64,
 }
 
-/// Stores mutable texture configs so they can be evolved on each left-click
-/// using [`Genotype::mutate`].
+/// Stores mutable texture configs so they can be evolved on each mutation.
 #[derive(Resource)]
 struct VillaTextureConfigs {
     brick: BrickConfig,
@@ -74,19 +71,8 @@ struct VillaTextureConfigs {
     shingle: ShingleConfig,
 }
 
-/// Initial bounding scope — used for the first derivation only.
-///
-/// On each mutation the scope is recomputed from the grammar's own absolute
-/// split sums so that mutated split sizes never exceed the scope dimension.
-const INITIAL_LOT_SCOPE: DVec3 = DVec3::new(20.0, 0.0, 16.0);
-
-/// Computes a bounding scope that is exactly large enough to contain the
-/// top-level absolute splits of the (potentially mutated) grammar.
-///
-/// Reads the first `Split` op in each of `Lot` (X axis), `HouseMass` (Z),
-/// and `GarageMass` (Z), sums their `Absolute` slot sizes, and uses those
-/// sums as the scope dimensions.  This means the scope always tracks the
-/// grammar rather than being a fixed constant that drifted splits can exceed.
+/// Computes a bounding scope whose X and Z exactly cover the grammar's
+/// top-level absolute splits, so mutated split sizes never exceed the scope.
 fn scope_from_genotype(genotype: &ShapeGenotype) -> DVec3 {
     let lot_x = sum_absolute_splits(genotype, "Lot").max(1.0);
     let house_z = sum_absolute_splits(genotype, "HouseMass").max(1.0);
@@ -97,12 +83,23 @@ fn scope_from_genotype(genotype: &ShapeGenotype) -> DVec3 {
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, BevySymbiosShapePlugin, SymbiosTexturePlugin))
-        .init_resource::<VillaState>()
+        .init_resource::<BuildingState>()
+        .init_resource::<TextureMutationTracker>()
+        .insert_resource(MutationConfig {
+            grammar_strength: 0.4,
+            root_rule: "Lot".into(),
+            trigger_button: MouseButton::Left,
+        })
+        .insert_resource(InterpreterFactory(Box::new(build_interpreter)))
+        .insert_resource(ScopeComputer(Box::new(scope_from_genotype)))
         .add_systems(
             Startup,
-            (setup_lighting, setup_scene, (setup_materials, spawn_villa).chain()),
+            (setup_lighting, setup_scene, (setup_materials, spawn_building).chain()),
         )
-        .add_systems(Update, (orbit_camera, apply_textures, mutate_on_click))
+        .add_systems(
+            Update,
+            (orbit_camera, apply_textures, mutate_on_click, handle_texture_mutation),
+        )
         .run();
 }
 
@@ -120,7 +117,7 @@ fn setup_scene(
 
     commands.spawn((Camera3d::default(), MainCamera));
 
-    // Grass lawn centered on the lot footprint (20 × 16 at origin → centre ≈ 8, 0, 7)
+    // Grass lawn centred on the lot footprint (20 × 16 at origin → centre ≈ 8, 0, 7)
     let grass = materials.add(StandardMaterial {
         base_color: Color::srgb(0.2, 0.35, 0.15),
         perceptual_roughness: 0.9,
@@ -303,17 +300,12 @@ fn setup_materials(
         PendingMaterialTexture(grass_mat),
     ));
 
-    // ── Register stretch behavior for specific mesh IDs:
+    // ── Register stretch behavior for specific mesh IDs ───────────────────────
     registry.register_stretch_mesh("Pane"); // Glass panes
     registry.register_stretch_mesh("Door"); // Front wood door
     registry.register_stretch_mesh("GDoor"); // Garage door panel
 
-    commands.insert_resource(VillaMaterials {
-        brick,
-        stucco,
-        concrete,
-        shingle,
-    });
+    commands.insert_resource(VillaMaterials { brick, stucco, concrete, shingle });
     commands.insert_resource(VillaTextureConfigs {
         brick: brick_cfg,
         stucco: stucco_cfg,
@@ -323,10 +315,6 @@ fn setup_materials(
 }
 
 /// Builds the canonical villa grammar with fixed initial parameters.
-///
-/// The returned interpreter is immediately snapshotted into a [`ShapeGenotype`]
-/// so that subsequent left-clicks can evolve it in-place without rebuilding
-/// the rule set from scratch.
 fn build_interpreter() -> Interpreter {
     let mut interp = Interpreter::new();
     interp.seed = 99;
@@ -334,12 +322,12 @@ fn build_interpreter() -> Interpreter {
     // ── 1. Massing ───────────────────────────────────────────────────────────
     interp.add_rule(
         "Lot",
-        // house_x=14, garage_x=6 sum to LOT_SCOPE.x=20
+        // house_x=14, garage_x=6
         symbios_shape::grammar::parse_ops("Split(X) { 14: HouseMass | 6: GarageMass }").unwrap(),
     );
     interp.add_rule(
         "HouseMass",
-        // deck_z=3, house_z=13; sum to LOT_SCOPE.z=16
+        // deck_z=3, house_z=13
         symbios_shape::grammar::parse_ops("Split(Z) { 3: DeckArea | 13: MainHouse }").unwrap(),
     );
     interp.add_rule(
@@ -389,7 +377,6 @@ fn build_interpreter() -> Interpreter {
         "GableWall",
         symbios_shape::grammar::parse_ops("Mat(\"Stucco\") I(\"Wall\")").unwrap(),
     );
-
     interp.add_rule(
         "GarageRoof",
         symbios_shape::grammar::parse_ops("Comp(Faces) { Top: FlatRoof | Side: GarageFascia }")
@@ -403,7 +390,6 @@ fn build_interpreter() -> Interpreter {
         "FlatRoof",
         symbios_shape::grammar::parse_ops("Mat(\"Metal\") I(\"GarageRoofTile\")").unwrap(),
     );
-
     interp.add_rule(
         "BeltCourse",
         symbios_shape::grammar::parse_ops("Comp(Faces) { Side: BeltFace }").unwrap(),
@@ -412,7 +398,6 @@ fn build_interpreter() -> Interpreter {
         "BeltFace",
         symbios_shape::grammar::parse_ops("Extrude(0.25) Mat(\"Concrete\") I(\"Trim\")").unwrap(),
     );
-
     interp.add_rule(
         "RoofFascia",
         symbios_shape::grammar::parse_ops("Comp(Faces) { Side: FasciaFace }").unwrap(),
@@ -554,81 +539,33 @@ fn build_interpreter() -> Interpreter {
     interp
 }
 
-fn spawn_villa(
-    mut commands: Commands,
-    registry: Res<ShapeRegistry>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut villa_state: ResMut<VillaState>,
-) {
-    let interp = build_interpreter();
-    let genotype = ShapeGenotype::from_interpreter(&interp);
-    villa_state.genotype = Some(genotype);
-
-    let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, INITIAL_LOT_SCOPE);
-
-    match commands.spawn_shape(
-        &interp,
-        footprint,
-        "Lot",
-        &registry,
-        &mut meshes,
-        &mut materials,
-    ) {
-        Ok(entity) => {
-            info!("Spawned Detailed Villa (Entity {:?})", entity);
-            villa_state.root = Some(entity);
-        }
-        Err(e) => error!("Derivation failed: {e}"),
-    }
-}
-
-/// Despawns the current villa, mutates the grammar genotype and the four main
-/// texture configs, then re-derives a new villa from the evolved grammar.
+/// Evolves the four procedural texture configs and spawns new async generation
+/// tasks whenever the grammar mutates.
 ///
-/// Grammar mutation uses [`ShapeGenotype::mutate`] which applies Gaussian
-/// jitter to every parametric float (extrude heights, split sizes, roof
-/// angles, etc.) keeping the grammar structurally valid.
-fn mutate_on_click(
-    mouse_input: Res<ButtonInput<MouseButton>>,
+/// Detects mutations by comparing [`BuildingState::generation`] to the last
+/// processed generation stored in [`TextureMutationTracker`]. Uses the
+/// generation as an RNG seed so texture evolution is reproducible.
+fn handle_texture_mutation(
+    building: Res<BuildingState>,
+    mut tracker: ResMut<TextureMutationTracker>,
     mut commands: Commands,
-    mut villa_state: ResMut<VillaState>,
     mut tex_configs: ResMut<VillaTextureConfigs>,
     villa_mats: Res<VillaMaterials>,
-    registry: Res<ShapeRegistry>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    if !mouse_input.just_pressed(MouseButton::Left) {
+    if building.generation == tracker.last_generation {
         return;
     }
+    tracker.last_generation = building.generation;
 
-    if let Some(root) = villa_state.root.take() {
-        commands.entity(root).despawn();
-    }
+    let mut rng = StdRng::seed_from_u64(building.generation);
 
-    villa_state.generation += 1;
-    let generation = villa_state.generation;
-
-    let mut rng = StdRng::seed_from_u64(generation);
-
-    // ── Mutate the grammar genotype ───────────────────────────────────────────
-    let Some(ref mut genotype) = villa_state.genotype else {
-        error!("VillaState genotype not initialised — skipping mutation");
-        return;
-    };
-    genotype.mutate(&mut rng, 0.4);
-    let scope = scope_from_genotype(genotype);
-    propagate_normalize(genotype, scope);
-    let interp = genotype.to_interpreter();
-
-    // ── Mutate texture configs ────────────────────────────────────────────────
     tex_configs.brick.mutate(&mut rng, 0.7);
     tex_configs.stucco.mutate(&mut rng, 0.7);
     tex_configs.concrete.mutate(&mut rng, 0.7);
     tex_configs.shingle.mutate(&mut rng, 0.7);
 
-    // Apply the mutated primary color immediately while new async textures generate.
+    // Apply the mutated primary color immediately while async textures regenerate.
     let [br, bg, bb] = tex_configs.brick.color_brick;
     let [sr, sg, sb] = tex_configs.stucco.color_base;
     let [cr, cg, cb] = tex_configs.concrete.color_base;
@@ -649,7 +586,8 @@ fn mutate_on_click(
         mat.base_color = Color::srgb(br, bg, bb);
         mat.base_color_texture = None;
         let aspect = tex_configs.brick.aspect_ratio as f32;
-        mat.uv_transform = bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0));
+        mat.uv_transform =
+            bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0));
     }
 
     commands.spawn((
@@ -668,24 +606,4 @@ fn mutate_on_click(
         PendingTexture::shingle(tex_configs.shingle.clone(), 1024, 1024),
         PendingMaterialTexture(villa_mats.shingle.clone()),
     ));
-
-    let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, scope);
-
-    match commands.spawn_shape(
-        &interp,
-        footprint,
-        "Lot",
-        &registry,
-        &mut meshes,
-        &mut materials,
-    ) {
-        Ok(entity) => {
-            info!(
-                "Mutated villa to generation {} scope={:?} (Entity {:?})",
-                generation, scope, entity
-            );
-            villa_state.root = Some(entity);
-        }
-        Err(e) => error!("Derivation failed on mutation: {e}"),
-    }
 }
