@@ -98,7 +98,7 @@ impl SpawnShapeExt for Commands<'_, '_> {
         // (same taper + size) reuses one GPU upload instead of allocating a separate
         // Mesh asset per terminal.  Key is the bit-exact f32 values; floating-point
         // equality is intentional here (same grammar → same values).
-        let mut mesh_cache: HashMap<(u32, u32, u32, u32), Handle<Mesh>> = HashMap::new();
+        let mut mesh_cache: HashMap<(u32, u32, u32, u32, bool), Handle<Mesh>> = HashMap::new();
 
         for terminal in &model.terminals {
             let transform = scope_to_transform(&terminal.scope);
@@ -118,15 +118,21 @@ impl SpawnShapeExt for Commands<'_, '_> {
                     terminal.scope.size.y as f32,
                     terminal.scope.size.z as f32,
                 );
+
+                let stretch_uvs =
+                    registry.should_stretch_uvs(&terminal.mesh_id, terminal.material.as_deref());
+
                 let mesh_key = (
                     taper.to_bits(),
                     size.x.to_bits(),
                     size.y.to_bits(),
                     size.z.to_bits(),
+                    stretch_uvs,
                 );
+
                 let mesh_handle = mesh_cache
                     .entry(mesh_key)
-                    .or_insert_with(|| meshes.add(build_tapered_cuboid(taper, size)))
+                    .or_insert_with(|| meshes.add(build_tapered_cuboid(taper, size, stretch_uvs)))
                     .clone();
 
                 let material_handle = registry

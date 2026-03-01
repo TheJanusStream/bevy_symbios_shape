@@ -44,7 +44,7 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 /// For tapered side faces the top-edge U range narrows proportionally to the taper factor.
 ///
 /// [`scope_to_transform`]: crate::transform::scope_to_transform
-pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
+pub fn build_tapered_cuboid(taper: f32, size: Vec3, stretch_uvs: bool) -> Mesh {
     let taper = taper.clamp(0.0, 1.0);
 
     // Unit box corners: X ∈ [-0.5, 0.5], Y ∈ [-0.5, 0.5], Z ∈ [-0.5, 0.5].
@@ -127,8 +127,13 @@ pub fn build_tapered_cuboid(taper: f32, size: Vec3) -> Mesh {
     //   Left  (−X)    → U: −Z→+Z (0…d), V: −Y (0=top … h=bottom)
     //   Right (+X)    → U: +Z→−Z (0…d), V: −Y (0=top … h=bottom)
     // Tapered side faces: the top-edge U range narrows proportionally (by factor s).
-    let (w, h, d) = (size.x, size.y, size.z);
-    let s = shrink; // taper inset factor in unit-mesh space [0, 0.5]
+    // UV mapping logic:
+    let (w, h, d) = if stretch_uvs {
+        (1.0, 1.0, 1.0)
+    } else {
+        (size.x, size.y, size.z)
+    };
+    let s = shrink;
 
     #[rustfmt::skip]
     let uvs: Vec<[f32; 2]> = vec![
@@ -205,14 +210,14 @@ mod tests {
 
     #[test]
     fn box_has_correct_vertex_count() {
-        let mesh = build_tapered_cuboid(0.0, Vec3::ONE);
+        let mesh = build_tapered_cuboid(0.0, Vec3::ONE, false);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
         assert_eq!(positions.len(), 24);
     }
 
     #[test]
     fn box_has_correct_index_count() {
-        let mesh = build_tapered_cuboid(0.0, Vec3::ONE);
+        let mesh = build_tapered_cuboid(0.0, Vec3::ONE, false);
         if let Some(Indices::U32(idx)) = mesh.indices() {
             assert_eq!(idx.len(), 36);
         } else {
@@ -222,7 +227,7 @@ mod tests {
 
     #[test]
     fn pyramid_has_same_structure() {
-        let mesh = build_tapered_cuboid(1.0, Vec3::ONE);
+        let mesh = build_tapered_cuboid(1.0, Vec3::ONE, false);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
         assert_eq!(positions.len(), 24);
     }
@@ -232,7 +237,7 @@ mod tests {
     #[test]
     fn winding_is_ccw_from_outside() {
         for taper in [0.0f32, 0.5, 1.0] {
-            let mesh = build_tapered_cuboid(taper, Vec3::ONE);
+            let mesh = build_tapered_cuboid(taper, Vec3::ONE, false);
 
             let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
                 Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) => p,
@@ -273,7 +278,7 @@ mod tests {
     #[test]
     fn uvs_have_correct_orientation_and_scale() {
         let size = Vec3::new(4.0, 3.0, 2.0); // w=4, h=3, d=2
-        let mesh = build_tapered_cuboid(0.0, size);
+        let mesh = build_tapered_cuboid(0.0, size, false);
 
         let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
             Some(bevy::mesh::VertexAttributeValues::Float32x2(u)) => u.clone(),
@@ -312,7 +317,7 @@ mod tests {
     #[test]
     fn tapered_side_face_uvs_narrow_at_top() {
         let size = Vec3::new(4.0, 3.0, 2.0);
-        let mesh = build_tapered_cuboid(1.0, size); // full pyramid: shrink=0.5
+        let mesh = build_tapered_cuboid(1.0, size, false); // full pyramid: shrink=0.5
 
         let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
             Some(bevy::mesh::VertexAttributeValues::Float32x2(u)) => u.clone(),
@@ -334,7 +339,7 @@ mod tests {
 
     #[test]
     fn normals_are_unit_length() {
-        let mesh = build_tapered_cuboid(0.5, Vec3::ONE);
+        let mesh = build_tapered_cuboid(0.5, Vec3::ONE, false);
         if let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
             mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
         {

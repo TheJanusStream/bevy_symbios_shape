@@ -16,7 +16,7 @@
 //! [`Terminal`]: symbios_shape::Terminal
 //! [`build_tapered_cuboid`]: crate::mesh::build_tapered_cuboid
 
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::{Handle, Resource, Scene, StandardMaterial};
 
 /// Maps `symbios-shape` string IDs to Bevy asset handles.
@@ -30,8 +30,9 @@ use bevy::prelude::{Handle, Resource, Scene, StandardMaterial};
 pub struct ShapeRegistry {
     meshes: HashMap<String, Handle<Scene>>,
     materials: HashMap<String, Handle<StandardMaterial>>,
-    /// Fallback material used when no matching material ID is registered.
     pub default_material: Option<Handle<StandardMaterial>>,
+    stretch_uv_materials: HashSet<String>,
+    stretch_uv_meshes: HashSet<String>,
 }
 
 impl ShapeRegistry {
@@ -52,6 +53,22 @@ impl ShapeRegistry {
     /// Registers a [`StandardMaterial`] handle for the given material ID.
     pub fn register_material(&mut self, id: impl Into<String>, handle: Handle<StandardMaterial>) {
         self.materials.insert(id.into(), handle);
+    }
+
+    /// Flags a material ID to always stretch UVs [0, 1] instead of world-space tiling.
+    pub fn register_stretch_material(&mut self, id: impl Into<String>) {
+        self.stretch_uv_materials.insert(id.into());
+    }
+
+    /// Flags a mesh ID to always stretch UVs [0, 1] instead of world-space tiling.
+    pub fn register_stretch_mesh(&mut self, id: impl Into<String>) {
+        self.stretch_uv_meshes.insert(id.into());
+    }
+
+    /// Checks if the given mesh or material is flagged to stretch UVs.
+    pub fn should_stretch_uvs(&self, mesh_id: &str, mat_id: Option<&str>) -> bool {
+        self.stretch_uv_meshes.contains(mesh_id)
+            || mat_id.map_or(false, |m| self.stretch_uv_materials.contains(m))
     }
 
     /// Returns the scene handle for `id`, if registered.

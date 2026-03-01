@@ -391,11 +391,14 @@ fn setup_materials(
     let brick_cfg = BrickConfig {
         aspect_ratio: 3.0,
         color_brick: [0.45, 0.22, 0.15],
+        scale: 8.0,
         ..default()
     };
+    let aspect = brick_cfg.aspect_ratio as f32;
     let brick = materials.add(StandardMaterial {
         base_color: Color::srgb(0.5, 0.25, 0.15),
         perceptual_roughness: 0.9,
+        uv_transform: bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0)),
         ..default()
     });
     registry.register_material("Brick", brick.clone());
@@ -549,6 +552,11 @@ fn setup_materials(
         PendingMaterialTexture(grass_mat),
     ));
 
+    // ── Register stretch behavior for specific mesh IDs:
+    registry.register_stretch_mesh("Pane"); // Glass panes
+    registry.register_stretch_mesh("Door"); // Front wood door
+    registry.register_stretch_mesh("GDoor"); // Garage door panel
+
     commands.insert_resource(VillaMaterials {
         brick,
         stucco,
@@ -633,7 +641,8 @@ fn build_interpreter() -> Interpreter {
 
     interp.add_rule(
         "GarageRoof",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Top: FlatRoof | Side: GarageFascia }").unwrap(),
+        symbios_shape::grammar::parse_ops("Comp(Faces) { Top: FlatRoof | Side: GarageFascia }")
+            .unwrap(),
     );
     interp.add_rule(
         "GarageFascia",
@@ -876,8 +885,9 @@ fn mutate_on_click(
     let [sr, sg, sb] = tex_configs.stucco.color_base;
     let [cr, cg, cb] = tex_configs.concrete.color_base;
     let [hr, hg, hb] = tex_configs.shingle.color_tile;
+
+    // Separate brick from the standard loop to update its specific UV stretch
     for (handle, color) in [
-        (&villa_mats.brick, Color::srgb(br, bg, bb)),
         (&villa_mats.stucco, Color::srgb(sr, sg, sb)),
         (&villa_mats.concrete, Color::srgb(cr, cg, cb)),
         (&villa_mats.shingle, Color::srgb(hr, hg, hb)),
@@ -886,6 +896,13 @@ fn mutate_on_click(
             mat.base_color = color;
             mat.base_color_texture = None;
         }
+    }
+
+    if let Some(mat) = materials.get_mut(&villa_mats.brick) {
+        mat.base_color = Color::srgb(br, bg, bb);
+        mat.base_color_texture = None;
+        let aspect = tex_configs.brick.aspect_ratio as f32;
+        mat.uv_transform = bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0));
     }
 
     // Spawn new async texture generation tasks with the mutated configs.
