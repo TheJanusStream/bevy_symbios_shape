@@ -98,7 +98,8 @@ impl SpawnShapeExt for Commands<'_, '_> {
         // (same profile + size) reuses one GPU upload instead of allocating a separate
         // Mesh asset per terminal.  Key is bit-exact f32 values; floating-point
         // equality is intentional here (same grammar → same values).
-        let mut mesh_cache: HashMap<(u64, u32, u32, u32, bool), Handle<Mesh>> = HashMap::new();
+        let mut mesh_cache: HashMap<(ProfileKey, u32, u32, u32, bool), Handle<Mesh>> =
+            HashMap::new();
 
         for terminal in &model.terminals {
             let transform = scope_to_transform(&terminal.scope);
@@ -122,7 +123,7 @@ impl SpawnShapeExt for Commands<'_, '_> {
                     registry.should_stretch_uvs(&terminal.mesh_id, terminal.material.as_deref());
 
                 let mesh_key = (
-                    profile_key(&terminal.face_profile),
+                    ProfileKey::from_profile(&terminal.face_profile),
                     size.x.to_bits(),
                     size.y.to_bits(),
                     size.z.to_bits(),
@@ -132,7 +133,11 @@ impl SpawnShapeExt for Commands<'_, '_> {
                 let mesh_handle = mesh_cache
                     .entry(mesh_key)
                     .or_insert_with(|| {
-                        meshes.add(build_profiled_mesh(&terminal.face_profile, size, stretch_uvs))
+                        meshes.add(build_profiled_mesh(
+                            &terminal.face_profile,
+                            size,
+                            stretch_uvs,
+                        ))
                     })
                     .clone();
 
@@ -163,34 +168,31 @@ impl SpawnShapeExt for Commands<'_, '_> {
     }
 }
 
-/// Encodes a [`FaceProfile`] into a `u64` suitable for use as a mesh-cache key.
-///
-/// Bit-exact f64→f32 conversion is intentional: profiles from the same grammar
-/// derivation produce the same f64 values, so the f32 bits are stable.
-fn profile_key(profile: &FaceProfile) -> u64 {
-    match profile {
-        FaceProfile::Rectangle => 0u64,
-        FaceProfile::Taper(t) => (1u64 << 32) | (*t as f32).to_bits() as u64,
-        FaceProfile::Triangle { peak_offset } => {
-            (2u64 << 32) | (*peak_offset as f32).to_bits() as u64
+/// A collision-free hashable key for `FaceProfile`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ProfileKey {
+    Rectangle,
+    Taper(u32),
+    Triangle(u32),
+    Trapezoid(u32, u32),
+    Polygon(Vec<(u32, u32)>),
+}
+
+impl ProfileKey {
+    fn from_profile(profile: &FaceProfile) -> Self {
+        match profile {
+            FaceProfile::Rectangle => Self::Rectangle,
+            FaceProfile::Taper(t) => Self::Taper((*t as f32).to_bits()),
+            FaceProfile::Triangle { peak_offset } => Self::Triangle((*peak_offset as f32).to_bits()),
+            FaceProfile::Trapezoid { top_width, offset_x } => {
+                Self::Trapezoid((*top_width as f32).to_bits(), (*offset_x as f32).to_bits())
+            }
+            FaceProfile::Polygon(pts) => Self::Polygon(
+                pts.iter()
+                    .map(|p| ((p.x as f32).to_bits(), (p.y as f32).to_bits()))
+                    .collect(),
+            ),
         }
-        FaceProfile::Trapezoid { top_width, offset_x } => {
-            let tw = (*top_width as f32).to_bits() as u64;
-            let ox = (*offset_x as f32).to_bits() as u64;
-            let mut hash = 3u64;
-            hash = hash.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(tw);
-            hash = hash.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(ox);
-            hash
-        }
-        FaceProfile::Polygon(pts) => pts
-            .iter()
-            .fold(4u64, |mut acc, p| {
-                let hx = (p.x as f32).to_bits() as u64;
-                let hy = (p.y as f32).to_bits() as u64;
-                acc = acc.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(hx);
-                acc = acc.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(hy);
-                acc
-            }),
     }
 }
 
