@@ -385,7 +385,7 @@ fn build_interpreter() -> Interpreter {
     interp.add_rule(
         "MainRoof",
         symbios_shape::grammar::parse_ops(
-            "Roof(DutchGable, 35, overhang=0.6, tier=0.6) { Slope: ShingleSlope | GableEnd: GableWall }",
+            "Roof(Gable, 30) { Slope: ShingleSlope | GableEnd: GableWall }",
         )
         .unwrap(),
     );
