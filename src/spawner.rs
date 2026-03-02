@@ -177,15 +177,19 @@ fn profile_key(profile: &FaceProfile) -> u64 {
         FaceProfile::Trapezoid { top_width, offset_x } => {
             let tw = (*top_width as f32).to_bits() as u64;
             let ox = (*offset_x as f32).to_bits() as u64;
-            (3u64 << 56) ^ (tw << 20) ^ ox
+            let mut hash = 3u64;
+            hash = hash.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(tw);
+            hash = hash.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(ox);
+            hash
         }
         FaceProfile::Polygon(pts) => pts
             .iter()
-            .enumerate()
-            .fold(4u64 << 56, |acc, (i, p)| {
+            .fold(4u64, |mut acc, p| {
                 let hx = (p.x as f32).to_bits() as u64;
                 let hy = (p.y as f32).to_bits() as u64;
-                acc ^ hx.wrapping_mul(31u64.wrapping_pow(i as u32 + 1)) ^ hy.wrapping_mul(37)
+                acc = acc.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(hx);
+                acc = acc.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(hy);
+                acc
             }),
     }
 }

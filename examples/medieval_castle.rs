@@ -274,20 +274,29 @@ fn build_interpreter() -> Interpreter {
     // ── 2. Courtyard & Cloisters
     interp.add_rule(
         "Courtyard",
-        parse_ops("Split(Z) { 4: Cloister | ~1: YardZ | 4: Cloister }").unwrap(),
+        parse_ops("Split(Z) { 4: CloisterZ | ~1: YardZ | 4: CloisterZ }").unwrap(),
     );
     interp.add_rule(
         "YardZ",
-        parse_ops("Split(X) { 4: Cloister | ~1: YardCenter | 4: Cloister }").unwrap(),
+        parse_ops("Split(X) { 4: CloisterX | ~1: YardCenter | 4: CloisterX }").unwrap(),
     );
     interp.add_rule(
         "YardCenter",
         parse_ops("Mat(\"Grass\") I(\"Grass\")").unwrap(),
     );
 
+    // Break the long cloisters into a ring of small ~4x4m vaulted blocks
     interp.add_rule(
-        "Cloister",
-        parse_ops("Extrude(4.5) Split(Y) { ~1: CloisterBody | 0.5: CloisterRoof }").unwrap(),
+        "CloisterZ",
+        parse_ops("Repeat(X, 4) { CloisterBlock }").unwrap(),
+    );
+    interp.add_rule(
+        "CloisterX",
+        parse_ops("Repeat(Z, 4) { CloisterBlock }").unwrap(),
+    );
+    interp.add_rule(
+        "CloisterBlock",
+        parse_ops("Extrude(4.5) Split(Y) { ~1: CloisterBody | 1.5: CloisterVault }").unwrap(),
     );
     interp.add_rule(
         "CloisterBody",
@@ -295,10 +304,6 @@ fn build_interpreter() -> Interpreter {
     );
     interp.add_rule(
         "CloisterFacade",
-        parse_ops("Repeat(X, 3) { CloisterArch }").unwrap(),
-    );
-    interp.add_rule(
-        "CloisterArch",
         parse_ops("Split(X) { 0.5: SolidWall | ~1: OpenArch | 0.5: SolidWall }").unwrap(),
     );
     interp.add_rule(
@@ -306,8 +311,8 @@ fn build_interpreter() -> Interpreter {
         parse_ops("Extrude(0.2) Mat(\"Dark\") I(\"Hole\")").unwrap(),
     );
     interp.add_rule(
-        "CloisterRoof",
-        parse_ops("Mat(\"Stone\") I(\"Roof\")").unwrap(),
+        "CloisterVault",
+        parse_ops("Roof(Pyramid, 35, 0.2) { Slope: ShingleRoof }").unwrap(),
     );
 
     // ── 3. Barracks / Wings (Stochastic Heights)
@@ -331,16 +336,27 @@ fn build_interpreter() -> Interpreter {
         .unwrap();
     interp.add_rule(
         "WingSub",
-        parse_ops("Split(Y) { ~1: WingBody | 4: WingRoof }").unwrap(),
+        // Break the long 45m wing into distinct ~15m gabled pavilions
+        parse_ops("Repeat(Z, 15) { WingPavilion }").unwrap(),
+    );
+    interp.add_rule(
+        "WingPavilion",
+        parse_ops("Split(Y) { ~1: WingBody | 5: WingRoof }").unwrap(),
     );
     interp.add_rule(
         "WingBody",
         parse_ops("Comp(Faces) { Side: KeepFacade }").unwrap(),
     );
-    interp.add_rule(
+    interp.add_weighted_rules(
         "WingRoof",
-        parse_ops("Roof(Gable, 40, 0.3) { Slope: ShingleRoof | GableEnd: SolidWall }").unwrap(),
-    );
+        vec![
+            (40.0, parse_ops("Roof(Gable, 40, 0.3) { Slope: ShingleRoof | GableEnd: SolidWall }").unwrap()),
+            (30.0, parse_ops("Roof(Jerkinhead, 45, overhang=0.3, tier=0.3) { Slope: ShingleRoof | GableEnd: SolidWall | HipEnd: ShingleRoof }").unwrap()),
+            (20.0, parse_ops("Roof(DutchGable, 40, overhang=0.4, tier=0.5) { Slope: ShingleRoof | GableEnd: SolidWall }").unwrap()),
+            (10.0, parse_ops("Roof(Gambrel, 55, 20, overhang=0.3, tier=0.6) { LowerSlope: ShingleRoof | UpperSlope: ShingleRoof | GableEnd: SolidWall }").unwrap()),
+        ],
+    )
+    .unwrap();
     interp.add_rule(
         "ShingleRoof",
         parse_ops("Mat(\"Shingle\") I(\"Roof\")").unwrap(),
@@ -462,10 +478,15 @@ fn build_interpreter() -> Interpreter {
             ],
         )
         .unwrap();
-    interp.add_rule(
+    interp.add_weighted_rules(
         "TowerSpire",
-        parse_ops("Roof(Pyramid, 70, 0.2) { Slope: ShingleRoof }").unwrap(),
-    );
+        vec![
+            (40.0, parse_ops("Roof(Pyramid, 70, 0.2) { Slope: ShingleRoof }").unwrap()),
+            (30.0, parse_ops("Roof(Mansard, 75, 20, overhang=0.2, tier=0.6) { LowerSlope: ShingleRoof | UpperSlope: ShingleRoof }").unwrap()),
+            (30.0, parse_ops("Roof(PyramidHip, 65, 0.2) { Slope: ShingleRoof }").unwrap()),
+        ],
+    )
+    .unwrap();
 
     interp.add_rule(
         "TowerFacade",

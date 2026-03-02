@@ -221,9 +221,10 @@ pub fn build_profiled_mesh(profile: &FaceProfile, size: Vec3, stretch_uvs: bool)
         FaceProfile::Triangle { peak_offset } => {
             build_triangle_face(*peak_offset as f32, size, stretch_uvs)
         }
-        FaceProfile::Trapezoid { top_width, offset_x } => {
-            build_trapezoid_face(*top_width as f32, *offset_x as f32, size, stretch_uvs)
-        }
+        FaceProfile::Trapezoid {
+            top_width,
+            offset_x,
+        } => build_trapezoid_face(*top_width as f32, *offset_x as f32, size, stretch_uvs),
         FaceProfile::Polygon(pts) => build_polygon_face(pts, size, stretch_uvs),
     }
 }
@@ -245,7 +246,11 @@ pub fn build_profiled_mesh(profile: &FaceProfile, size: Vec3, stretch_uvs: bool)
 /// Both a front (+Z normal) and back (−Z normal) face are emitted.
 fn build_triangle_face(peak_offset: f32, size: Vec3, stretch_uvs: bool) -> Mesh {
     let peak_offset = peak_offset.clamp(0.0, 1.0);
-    let (w, h) = if stretch_uvs { (1.0, 1.0) } else { (size.x, size.y) };
+    let (w, h) = if stretch_uvs {
+        (1.0, 1.0)
+    } else {
+        (size.x, size.y)
+    };
 
     let v0 = [-0.5_f32, -0.5, 0.0];
     let v1 = [0.5_f32, -0.5, 0.0];
@@ -279,7 +284,10 @@ fn build_triangle_face(peak_offset: f32, size: Vec3, stretch_uvs: bool) -> Mesh 
         [1.0, 0.0, 0.0, 1.0],
     ];
 
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -304,7 +312,14 @@ fn build_triangle_face(peak_offset: f32, size: Vec3, stretch_uvs: bool) -> Mesh 
 ///  V0─────────────────────V1  ← Y = −0.5 (eave)
 /// ```
 fn build_trapezoid_face(top_width: f32, offset_x: f32, size: Vec3, stretch_uvs: bool) -> Mesh {
-    let (w, h) = if stretch_uvs { (1.0, 1.0) } else { (size.x, size.y) };
+    let top_width = top_width.clamp(0.0, 1.0);
+    let offset_x = offset_x.clamp(0.0, (1.0 - top_width).max(0.0));
+
+    let (w, h) = if stretch_uvs {
+        (1.0, 1.0)
+    } else {
+        (size.x, size.y)
+    };
 
     let v0 = [-0.5_f32, -0.5, 0.0]; // bottom-left eave
     let v1 = [0.5_f32, -0.5, 0.0]; // bottom-right eave
@@ -326,14 +341,15 @@ fn build_trapezoid_face(top_width: f32, offset_x: f32, size: Vec3, stretch_uvs: 
     // Front: [0,1,2, 0,2,3]  Back (reversed): [4,6,5, 4,7,6]
     let indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6];
 
-    let tangents: Vec<[f32; 4]> = vec![
-        [1.0, 0.0, 0.0, -1.0]; 4
-    ]
-    .into_iter()
-    .chain(vec![[1.0_f32, 0.0, 0.0, 1.0]; 4])
-    .collect();
+    let tangents: Vec<[f32; 4]> = vec![[1.0, 0.0, 0.0, -1.0]; 4]
+        .into_iter()
+        .chain(vec![[1.0_f32, 0.0, 0.0, 1.0]; 4])
+        .collect();
 
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -357,10 +373,17 @@ fn build_polygon_face(pts: &[DVec2], size: Vec3, stretch_uvs: bool) -> Mesh {
         return build_tapered_cuboid(0.0, size, stretch_uvs);
     }
 
-    let (w, h) = if stretch_uvs { (1.0, 1.0) } else { (size.x, size.y) };
+    let (w, h) = if stretch_uvs {
+        (1.0, 1.0)
+    } else {
+        (size.x, size.y)
+    };
 
     // Convert to f32 scope coords and unit-mesh coords.
-    let scope_pts: Vec<Vec2> = pts.iter().map(|p| Vec2::new(p.x as f32, p.y as f32)).collect();
+    let scope_pts: Vec<Vec2> = pts
+        .iter()
+        .map(|p| Vec2::new(p.x as f32, p.y as f32))
+        .collect();
 
     // Ensure CCW winding (required by ear-clipper).
     let area: f32 = (0..scope_pts.len())
@@ -417,7 +440,10 @@ fn build_polygon_face(pts: &[DVec2], size: Vec3, stretch_uvs: bool) -> Mesh {
         .chain(tris.iter().flat_map(|&[a, b, c]| [a + n, c + n, b + n]))
         .collect();
 
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -450,20 +476,16 @@ fn ear_clip(verts: &[Vec2]) -> Vec<[u32; 3]> {
         let m = active.len();
         let mut clipped = false;
         for i in 0..m {
-            let (ia, ib, ic) = (
-                active[(i + m - 1) % m],
-                active[i],
-                active[(i + 1) % m],
-            );
+            let (ia, ib, ic) = (active[(i + m - 1) % m], active[i], active[(i + 1) % m]);
             let (a, b, c) = (verts[ia], verts[ib], verts[ic]);
             // Skip reflex (right-turning) vertices — they cannot be ears.
             if cross2(b - a, c - b) <= 0.0 {
                 continue;
             }
             // An ear is valid only if no other active vertex lies strictly inside abc.
-            let is_ear = !active.iter().any(|&j| {
-                j != ia && j != ib && j != ic && point_in_tri(verts[j], a, b, c)
-            });
+            let is_ear = !active
+                .iter()
+                .any(|&j| j != ia && j != ib && j != ic && point_in_tri(verts[j], a, b, c));
             if !is_ear {
                 continue;
             }
@@ -674,7 +696,10 @@ mod tests {
         let p1 = Vec3::from(positions[1]);
         let p2 = Vec3::from(positions[2]);
         let normal = (p1 - p0).cross(p2 - p0);
-        assert!(normal.z > 0.0, "front face should have +Z normal, got {normal:?}");
+        assert!(
+            normal.z > 0.0,
+            "front face should have +Z normal, got {normal:?}"
+        );
     }
 
     #[test]
@@ -691,7 +716,10 @@ mod tests {
         // V1 (bottom-right): U=w, V=h
         assert!((uvs[1][0] - 4.0).abs() < 1e-5, "V1 U should be size.x=4");
         // V2 (apex at peak=0.5): U=0.5*w=2, V=0
-        assert!((uvs[2][0] - 2.0).abs() < 1e-5, "V2 U should be 2.0 for peak=0.5");
+        assert!(
+            (uvs[2][0] - 2.0).abs() < 1e-5,
+            "V2 U should be 2.0 for peak=0.5"
+        );
         assert!((uvs[2][1]).abs() < 1e-5, "V2 V should be 0 at ridge");
     }
 
@@ -741,7 +769,10 @@ mod tests {
         let p1 = Vec3::from(positions[1]);
         let p2 = Vec3::from(positions[2]);
         let n = (p1 - p0).cross(p2 - p0);
-        assert!(n.z > 0.0, "front face first tri should have +Z normal, got {n:?}");
+        assert!(
+            n.z > 0.0,
+            "front face first tri should have +Z normal, got {n:?}"
+        );
     }
 
     #[test]
@@ -770,7 +801,11 @@ mod tests {
 
     #[test]
     fn ear_clip_triangle() {
-        let verts = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.5, 1.0)];
+        let verts = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.5, 1.0),
+        ];
         let tris = ear_clip(&verts);
         assert_eq!(tris, vec![[0, 1, 2]]);
     }
@@ -834,7 +869,10 @@ mod tests {
     #[test]
     fn profiled_mesh_trapezoid_has_eight_verts() {
         let mesh = build_profiled_mesh(
-            &FaceProfile::Trapezoid { top_width: 0.5, offset_x: 0.25 },
+            &FaceProfile::Trapezoid {
+                top_width: 0.5,
+                offset_x: 0.25,
+            },
             Vec3::new(10.0, 5.0, 0.0),
             false,
         );
@@ -850,11 +888,7 @@ mod tests {
             DVec2::new(1.0, 1.0),
             DVec2::new(0.0, 1.0),
         ];
-        let mesh = build_profiled_mesh(
-            &FaceProfile::Polygon(pts),
-            Vec3::new(4.0, 4.0, 0.0),
-            false,
-        );
+        let mesh = build_profiled_mesh(&FaceProfile::Polygon(pts), Vec3::new(4.0, 4.0, 0.0), false);
         // 4 front + 4 back
         assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 8);
     }
