@@ -1,15 +1,15 @@
 //! Procedural mesh generation for CGA shape terminals.
 //!
-//! Provides [`build_tapered_cuboid`], which generates a tapered prism mesh from
-//! a size and taper factor. This is the fallback geometry used when a [`Terminal`]'s
-//! `mesh_id` is not registered in the [`ShapeRegistry`].
+//! Provides [`build_profiled_mesh`] (dispatches on [`FaceProfile`]) and the lower-level
+//! [`build_tapered_cuboid`] used for `Rectangle` and `Taper` profiles.
 //!
 //! [`ShapeRegistry`]: crate::registry::ShapeRegistry
 //! [`Terminal`]: symbios_shape::Terminal
 
 use bevy::asset::RenderAssetUsages;
-use bevy::math::Vec3;
+use bevy::math::{DVec2, Vec2, Vec3};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
+use symbios_shape::FaceProfile;
 
 /// Builds a tapered prism mesh from a unit cube that fits in a `(1, 1, 1)` bounding box.
 ///
@@ -204,6 +204,297 @@ fn face_normal(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Vec3 {
     (b - a).cross(c - a).normalize()
 }
 
+// ── Profiled-face builders ────────────────────────────────────────────────────
+
+/// Selects between `build_tapered_cuboid` and the flat-face builders based on
+/// the [`FaceProfile`] carried by a [`Terminal`].
+///
+/// Roof panel scopes have `size.z ≈ 0`; [`crate::transform::scope_to_transform`]
+/// clamps Z scale to `1e-3`, so the "depth" of the generated mesh is negligible.
+/// The meaningful geometry is the XY cross-section described by the profile.
+///
+/// [`Terminal`]: symbios_shape::Terminal
+pub fn build_profiled_mesh(profile: &FaceProfile, size: Vec3, stretch_uvs: bool) -> Mesh {
+    match profile {
+        FaceProfile::Rectangle => build_tapered_cuboid(0.0, size, stretch_uvs),
+        FaceProfile::Taper(t) => build_tapered_cuboid(*t as f32, size, stretch_uvs),
+        FaceProfile::Triangle { peak_offset } => {
+            build_triangle_face(*peak_offset as f32, size, stretch_uvs)
+        }
+        FaceProfile::Trapezoid { top_width, offset_x } => {
+            build_trapezoid_face(*top_width as f32, *offset_x as f32, size, stretch_uvs)
+        }
+        FaceProfile::Polygon(pts) => build_polygon_face(pts, size, stretch_uvs),
+    }
+}
+
+/// Builds a flat triangular face for a scope lying in the XY plane (`size.z ≈ 0`).
+///
+/// ## Coordinate convention
+///
+/// Unit-mesh space `[-0.5, 0.5]²`, matching `build_tapered_cuboid`:
+/// - V0 = (−0.5, −0.5) — left eave corner
+/// - V1 = (+0.5, −0.5) — right eave corner
+/// - V2 = (`peak_offset` − 0.5, +0.5) — apex
+///
+/// ## UV mapping
+///
+/// Consistent with `build_tapered_cuboid` side faces:
+/// U = 0…`size.x` left-to-right, V = 0 at the apex, V = `size.y` at the eave.
+///
+/// Both a front (+Z normal) and back (−Z normal) face are emitted.
+fn build_triangle_face(peak_offset: f32, size: Vec3, stretch_uvs: bool) -> Mesh {
+    let peak_offset = peak_offset.clamp(0.0, 1.0);
+    let (w, h) = if stretch_uvs { (1.0, 1.0) } else { (size.x, size.y) };
+
+    let v0 = [-0.5_f32, -0.5, 0.0];
+    let v1 = [0.5_f32, -0.5, 0.0];
+    let v2 = [peak_offset - 0.5, 0.5, 0.0];
+
+    // Front (CCW from +Z, normal = +Z), Back (CCW from −Z, normal = −Z)
+    let positions: Vec<[f32; 3]> = vec![v0, v1, v2, v0, v1, v2];
+
+    let nf = [0.0_f32, 0.0, 1.0];
+    let nb = [0.0_f32, 0.0, -1.0];
+    let normals: Vec<[f32; 3]> = vec![nf, nf, nf, nb, nb, nb];
+
+    let u0 = [0.0, h];
+    let u1 = [w, h];
+    let u2 = [peak_offset * w, 0.0_f32];
+    let uvs: Vec<[f32; 2]> = vec![u0, u1, u2, u0, u1, u2];
+
+    // Front: 0→1→2 (CCW from +Z).  Back: 3→5→4 (CCW from −Z).
+    let indices: Vec<u32> = vec![0, 1, 2, 3, 5, 4];
+
+    // For a flat XY face with U→+X and V decreasing toward +Y:
+    //   front tangent (N=+Z): T=(1,0,0), B=cross(N,T)=(0,1,0), sign=+1 so B=(0,-1,0)
+    //   handedness sign: dot(cross(N,T), B_tex) = dot((0,1,0),(0,-1,0)) = -1 → w=-1
+    //   back  tangent  (N=−Z): cross(N,T)=(0,-1,0), B_tex=(0,-1,0) → w=+1
+    let tangents: Vec<[f32; 4]> = vec![
+        [1.0, 0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 1.0],
+    ];
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Builds a flat trapezoidal face for a scope lying in the XY plane (`size.z ≈ 0`).
+///
+/// Used for Hip-roof front/back slopes where the ridge is shorter than the eave.
+///
+/// ## Parameters (normalised to `[0, 1]` of scope width)
+///
+/// - `top_width`: fraction of the bottom edge width occupied by the top edge.
+/// - `offset_x`: left-side indent of the top edge (0 = flush-left).
+///
+/// ## Vertex layout in unit `[-0.5, 0.5]²` space
+///
+/// ```text
+///  V3─────────────V2          ← Y = +0.5 (ridge)
+///  V0─────────────────────V1  ← Y = −0.5 (eave)
+/// ```
+fn build_trapezoid_face(top_width: f32, offset_x: f32, size: Vec3, stretch_uvs: bool) -> Mesh {
+    let (w, h) = if stretch_uvs { (1.0, 1.0) } else { (size.x, size.y) };
+
+    let v0 = [-0.5_f32, -0.5, 0.0]; // bottom-left eave
+    let v1 = [0.5_f32, -0.5, 0.0]; // bottom-right eave
+    let v2 = [offset_x + top_width - 0.5, 0.5, 0.0]; // top-right ridge
+    let v3 = [offset_x - 0.5, 0.5, 0.0]; // top-left ridge
+
+    let positions: Vec<[f32; 3]> = vec![v0, v1, v2, v3, v0, v1, v2, v3];
+
+    let nf = [0.0_f32, 0.0, 1.0];
+    let nb = [0.0_f32, 0.0, -1.0];
+    let normals: Vec<[f32; 3]> = vec![nf, nf, nf, nf, nb, nb, nb, nb];
+
+    let uv0 = [0.0, h];
+    let uv1 = [w, h];
+    let uv2 = [(offset_x + top_width) * w, 0.0_f32];
+    let uv3 = [offset_x * w, 0.0_f32];
+    let uvs: Vec<[f32; 2]> = vec![uv0, uv1, uv2, uv3, uv0, uv1, uv2, uv3];
+
+    // Front: [0,1,2, 0,2,3]  Back (reversed): [4,6,5, 4,7,6]
+    let indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6];
+
+    let tangents: Vec<[f32; 4]> = vec![
+        [1.0, 0.0, 0.0, -1.0]; 4
+    ]
+    .into_iter()
+    .chain(vec![[1.0_f32, 0.0, 0.0, 1.0]; 4])
+    .collect();
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Builds a flat polygon face from a list of 2-D points in normalised scope
+/// coordinates (`[0,1]²`) using ear-clipping triangulation.
+///
+/// Input `pts` uses double-precision scope coordinates:
+/// - X: 0 = left eave edge, 1 = right eave edge
+/// - Y: 0 = bottom (eave), 1 = top (ridge)
+///
+/// The polygon must be simple (no self-intersections). Both a front (+Z) and
+/// back (−Z) face are generated. Falls back to `build_tapered_cuboid(0.0, …)`
+/// if the polygon has fewer than 3 points or ear-clipping produces no triangles.
+fn build_polygon_face(pts: &[DVec2], size: Vec3, stretch_uvs: bool) -> Mesh {
+    if pts.len() < 3 {
+        return build_tapered_cuboid(0.0, size, stretch_uvs);
+    }
+
+    let (w, h) = if stretch_uvs { (1.0, 1.0) } else { (size.x, size.y) };
+
+    // Convert to f32 scope coords and unit-mesh coords.
+    let scope_pts: Vec<Vec2> = pts.iter().map(|p| Vec2::new(p.x as f32, p.y as f32)).collect();
+
+    // Ensure CCW winding (required by ear-clipper).
+    let area: f32 = (0..scope_pts.len())
+        .map(|i| {
+            let j = (i + 1) % scope_pts.len();
+            scope_pts[i].x * scope_pts[j].y - scope_pts[j].x * scope_pts[i].y
+        })
+        .sum::<f32>()
+        * 0.5;
+
+    let pts_ccw: Vec<Vec2> = if area < 0.0 {
+        scope_pts.iter().rev().cloned().collect()
+    } else {
+        scope_pts.clone()
+    };
+
+    let tris = ear_clip(&pts_ccw);
+    if tris.is_empty() {
+        return build_tapered_cuboid(0.0, size, stretch_uvs);
+    }
+
+    let n = pts_ccw.len() as u32;
+
+    // Front positions (Z=0, normal=+Z) then back (same XY, normal=−Z).
+    let positions: Vec<[f32; 3]> = pts_ccw
+        .iter()
+        .chain(pts_ccw.iter())
+        .map(|p| [p.x - 0.5, p.y - 0.5, 0.0])
+        .collect();
+
+    let nf = [0.0_f32, 0.0, 1.0];
+    let nb = [0.0_f32, 0.0, -1.0];
+    let normals: Vec<[f32; 3]> = (0..n as usize)
+        .map(|_| nf)
+        .chain((0..n as usize).map(|_| nb))
+        .collect();
+
+    // UV: U = scope_x * w, V = (1 - scope_y) * h  (V=0 at ridge, V=h at eave)
+    let uvs: Vec<[f32; 2]> = pts_ccw
+        .iter()
+        .chain(pts_ccw.iter())
+        .map(|p| [p.x * w, (1.0 - p.y) * h])
+        .collect();
+
+    let tangents: Vec<[f32; 4]> = (0..n as usize)
+        .map(|_| [1.0_f32, 0.0, 0.0, -1.0])
+        .chain((0..n as usize).map(|_| [1.0_f32, 0.0, 0.0, 1.0]))
+        .collect();
+
+    // Front indices, then back indices (vertices offset by n, winding reversed).
+    let indices: Vec<u32> = tris
+        .iter()
+        .flat_map(|&[a, b, c]| [a, b, c])
+        .chain(tris.iter().flat_map(|&[a, b, c]| [a + n, c + n, b + n]))
+        .collect();
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+// ── Ear-clipping triangulator ─────────────────────────────────────────────────
+
+/// O(n²) ear-clipping triangulator for simple (non-self-intersecting) polygons.
+///
+/// Expects vertices in **CCW** winding order. Returns triangles as `[i0, i1, i2]`
+/// index triples into the original vertex slice, in CCW order.
+fn ear_clip(verts: &[Vec2]) -> Vec<[u32; 3]> {
+    let n = verts.len();
+    if n < 3 {
+        return vec![];
+    }
+    if n == 3 {
+        return vec![[0, 1, 2]];
+    }
+
+    let mut active: Vec<usize> = (0..n).collect();
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(n - 2);
+    let mut safety = n * n + n; // prevent infinite loop on degenerate input
+
+    while active.len() > 3 && safety > 0 {
+        safety -= 1;
+        let m = active.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let (ia, ib, ic) = (
+                active[(i + m - 1) % m],
+                active[i],
+                active[(i + 1) % m],
+            );
+            let (a, b, c) = (verts[ia], verts[ib], verts[ic]);
+            // Skip reflex (right-turning) vertices — they cannot be ears.
+            if cross2(b - a, c - b) <= 0.0 {
+                continue;
+            }
+            // An ear is valid only if no other active vertex lies strictly inside abc.
+            let is_ear = !active.iter().any(|&j| {
+                j != ia && j != ib && j != ic && point_in_tri(verts[j], a, b, c)
+            });
+            if !is_ear {
+                continue;
+            }
+            tris.push([ia as u32, ib as u32, ic as u32]);
+            active.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            break; // degenerate polygon — stop rather than loop forever
+        }
+    }
+
+    if active.len() == 3 {
+        tris.push([active[0] as u32, active[1] as u32, active[2] as u32]);
+    }
+    tris
+}
+
+/// 2-D cross product (signed area of parallelogram).
+#[inline]
+fn cross2(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Returns `true` if `p` is strictly inside triangle `(a, b, c)` (CCW winding).
+#[inline]
+fn point_in_tri(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    cross2(b - a, p - a) > 0.0 && cross2(c - b, p - b) > 0.0 && cross2(a - c, p - c) > 0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +641,221 @@ mod tests {
         } else {
             panic!("expected Float32x3 normals");
         }
+    }
+
+    // ── build_triangle_face ──────────────────────────────────────────────────
+
+    #[test]
+    fn triangle_face_vertex_count() {
+        let mesh = build_triangle_face(0.5, Vec3::new(4.0, 3.0, 0.0), false);
+        let pos = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        assert_eq!(pos.len(), 6, "expected 3 front + 3 back verts");
+    }
+
+    #[test]
+    fn triangle_face_index_count() {
+        let mesh = build_triangle_face(0.5, Vec3::new(4.0, 3.0, 0.0), false);
+        if let Some(Indices::U32(idx)) = mesh.indices() {
+            assert_eq!(idx.len(), 6, "expected 2 triangles × 3 indices");
+        } else {
+            panic!("expected U32 indices");
+        }
+    }
+
+    #[test]
+    fn triangle_face_front_winding_is_ccw() {
+        let mesh = build_triangle_face(0.5, Vec3::ONE, false);
+        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(p)) => p,
+            _ => panic!("expected Float32x3"),
+        };
+        // Front triangle is indices [0,1,2]; cross product must give +Z.
+        let p0 = Vec3::from(positions[0]);
+        let p1 = Vec3::from(positions[1]);
+        let p2 = Vec3::from(positions[2]);
+        let normal = (p1 - p0).cross(p2 - p0);
+        assert!(normal.z > 0.0, "front face should have +Z normal, got {normal:?}");
+    }
+
+    #[test]
+    fn triangle_face_uvs_correct() {
+        let size = Vec3::new(4.0, 3.0, 0.0);
+        let mesh = build_triangle_face(0.5, size, false);
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(u)) => u.clone(),
+            _ => panic!("expected Float32x2 UVs"),
+        };
+        // V0 (bottom-left): U=0, V=h
+        assert!((uvs[0][0]).abs() < 1e-5, "V0 U should be 0");
+        assert!((uvs[0][1] - 3.0).abs() < 1e-5, "V0 V should be size.y=3");
+        // V1 (bottom-right): U=w, V=h
+        assert!((uvs[1][0] - 4.0).abs() < 1e-5, "V1 U should be size.x=4");
+        // V2 (apex at peak=0.5): U=0.5*w=2, V=0
+        assert!((uvs[2][0] - 2.0).abs() < 1e-5, "V2 U should be 2.0 for peak=0.5");
+        assert!((uvs[2][1]).abs() < 1e-5, "V2 V should be 0 at ridge");
+    }
+
+    #[test]
+    fn triangle_face_normals_are_unit() {
+        let mesh = build_triangle_face(0.3, Vec3::new(5.0, 4.0, 0.0), false);
+        if let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        {
+            for n in normals {
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                assert!((len - 1.0).abs() < 1e-5, "non-unit normal: {n:?}");
+            }
+        } else {
+            panic!("expected Float32x3 normals");
+        }
+    }
+
+    // ── build_trapezoid_face ─────────────────────────────────────────────────
+
+    #[test]
+    fn trapezoid_face_vertex_count() {
+        let mesh = build_trapezoid_face(0.5, 0.25, Vec3::new(10.0, 5.0, 0.0), false);
+        let pos = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        assert_eq!(pos.len(), 8, "expected 4 front + 4 back verts");
+    }
+
+    #[test]
+    fn trapezoid_face_index_count() {
+        let mesh = build_trapezoid_face(0.5, 0.25, Vec3::new(10.0, 5.0, 0.0), false);
+        if let Some(Indices::U32(idx)) = mesh.indices() {
+            assert_eq!(idx.len(), 12, "expected 4 triangles × 3 indices");
+        } else {
+            panic!("expected U32 indices");
+        }
+    }
+
+    #[test]
+    fn trapezoid_face_front_winding_is_ccw() {
+        let mesh = build_trapezoid_face(0.5, 0.25, Vec3::ONE, false);
+        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(p)) => p,
+            _ => panic!("expected Float32x3"),
+        };
+        // First front triangle: [0,1,2]
+        let p0 = Vec3::from(positions[0]);
+        let p1 = Vec3::from(positions[1]);
+        let p2 = Vec3::from(positions[2]);
+        let n = (p1 - p0).cross(p2 - p0);
+        assert!(n.z > 0.0, "front face first tri should have +Z normal, got {n:?}");
+    }
+
+    #[test]
+    fn trapezoid_face_uvs_correct() {
+        // top_width=0.5, offset_x=0.25 → top edge X ∈ [0.25, 0.75] of scope width
+        let size = Vec3::new(10.0, 5.0, 0.0);
+        let mesh = build_trapezoid_face(0.5, 0.25, size, false);
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(u)) => u.clone(),
+            _ => panic!("expected Float32x2 UVs"),
+        };
+        // V0 bottom-left: U=0, V=h=5
+        assert!((uvs[0][0]).abs() < 1e-5);
+        assert!((uvs[0][1] - 5.0).abs() < 1e-5);
+        // V1 bottom-right: U=w=10, V=5
+        assert!((uvs[1][0] - 10.0).abs() < 1e-5);
+        // V2 top-right: U=(0.25+0.5)*10=7.5, V=0
+        assert!((uvs[2][0] - 7.5).abs() < 1e-5);
+        assert!((uvs[2][1]).abs() < 1e-5);
+        // V3 top-left: U=0.25*10=2.5, V=0
+        assert!((uvs[3][0] - 2.5).abs() < 1e-5);
+        assert!((uvs[3][1]).abs() < 1e-5);
+    }
+
+    // ── ear_clip ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn ear_clip_triangle() {
+        let verts = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.5, 1.0)];
+        let tris = ear_clip(&verts);
+        assert_eq!(tris, vec![[0, 1, 2]]);
+    }
+
+    #[test]
+    fn ear_clip_square_gives_two_triangles() {
+        // CCW square
+        let verts = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(0.0, 1.0),
+        ];
+        let tris = ear_clip(&verts);
+        assert_eq!(tris.len(), 2, "square → 2 triangles");
+        // Verify no index out of bounds
+        for tri in &tris {
+            for &i in tri {
+                assert!(i < 4);
+            }
+        }
+    }
+
+    #[test]
+    fn ear_clip_pentagon_gives_three_triangles() {
+        use std::f32::consts::TAU;
+        // Regular pentagon, CCW
+        let verts: Vec<Vec2> = (0..5)
+            .map(|i| {
+                let t = TAU * i as f32 / 5.0;
+                Vec2::new(t.cos(), t.sin())
+            })
+            .collect();
+        let tris = ear_clip(&verts);
+        assert_eq!(tris.len(), 3, "pentagon → 3 triangles");
+    }
+
+    // ── build_profiled_mesh dispatch ─────────────────────────────────────────
+
+    #[test]
+    fn profiled_mesh_rectangle_matches_cuboid() {
+        let size = Vec3::new(2.0, 3.0, 1.0);
+        let a = build_profiled_mesh(&FaceProfile::Rectangle, size, false);
+        let b = build_tapered_cuboid(0.0, size, false);
+        assert_eq!(
+            a.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(),
+            b.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn profiled_mesh_triangle_has_six_verts() {
+        let mesh = build_profiled_mesh(
+            &FaceProfile::Triangle { peak_offset: 0.5 },
+            Vec3::new(4.0, 3.0, 0.0),
+            false,
+        );
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn profiled_mesh_trapezoid_has_eight_verts() {
+        let mesh = build_profiled_mesh(
+            &FaceProfile::Trapezoid { top_width: 0.5, offset_x: 0.25 },
+            Vec3::new(10.0, 5.0, 0.0),
+            false,
+        );
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn profiled_mesh_polygon_square_has_eight_verts() {
+        use bevy::math::DVec2;
+        let pts = vec![
+            DVec2::new(0.0, 0.0),
+            DVec2::new(1.0, 0.0),
+            DVec2::new(1.0, 1.0),
+            DVec2::new(0.0, 1.0),
+        ];
+        let mesh = build_profiled_mesh(
+            &FaceProfile::Polygon(pts),
+            Vec3::new(4.0, 4.0, 0.0),
+            false,
+        );
+        // 4 front + 4 back
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 8);
     }
 }

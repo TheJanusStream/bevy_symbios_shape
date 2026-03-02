@@ -31,9 +31,9 @@
 use bevy::color::Color;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use symbios_shape::{Interpreter, Scope, ShapeError};
+use symbios_shape::{FaceProfile, Interpreter, Scope, ShapeError};
 
-use crate::mesh::build_tapered_cuboid;
+use crate::mesh::build_profiled_mesh;
 use crate::registry::ShapeRegistry;
 use crate::transform::scope_to_transform;
 
@@ -95,14 +95,13 @@ impl SpawnShapeExt for Commands<'_, '_> {
             .id();
 
         // Cache procedural mesh handles within this spawn call so identical geometry
-        // (same taper + size) reuses one GPU upload instead of allocating a separate
-        // Mesh asset per terminal.  Key is the bit-exact f32 values; floating-point
+        // (same profile + size) reuses one GPU upload instead of allocating a separate
+        // Mesh asset per terminal.  Key is bit-exact f32 values; floating-point
         // equality is intentional here (same grammar → same values).
-        let mut mesh_cache: HashMap<(u32, u32, u32, u32, bool), Handle<Mesh>> = HashMap::new();
+        let mut mesh_cache: HashMap<(u64, u32, u32, u32, bool), Handle<Mesh>> = HashMap::new();
 
         for terminal in &model.terminals {
             let transform = scope_to_transform(&terminal.scope);
-            let taper = terminal.taper as f32;
 
             if let Some(scene_handle) = registry.get_mesh(&terminal.mesh_id) {
                 // Registered asset: spawn as a scene child.
@@ -123,7 +122,7 @@ impl SpawnShapeExt for Commands<'_, '_> {
                     registry.should_stretch_uvs(&terminal.mesh_id, terminal.material.as_deref());
 
                 let mesh_key = (
-                    taper.to_bits(),
+                    profile_key(&terminal.face_profile),
                     size.x.to_bits(),
                     size.y.to_bits(),
                     size.z.to_bits(),
@@ -132,7 +131,9 @@ impl SpawnShapeExt for Commands<'_, '_> {
 
                 let mesh_handle = mesh_cache
                     .entry(mesh_key)
-                    .or_insert_with(|| meshes.add(build_tapered_cuboid(taper, size, stretch_uvs)))
+                    .or_insert_with(|| {
+                        meshes.add(build_profiled_mesh(&terminal.face_profile, size, stretch_uvs))
+                    })
                     .clone();
 
                 let material_handle = registry
@@ -159,6 +160,33 @@ impl SpawnShapeExt for Commands<'_, '_> {
         }
 
         Ok(root)
+    }
+}
+
+/// Encodes a [`FaceProfile`] into a `u64` suitable for use as a mesh-cache key.
+///
+/// Bit-exact f64→f32 conversion is intentional: profiles from the same grammar
+/// derivation produce the same f64 values, so the f32 bits are stable.
+fn profile_key(profile: &FaceProfile) -> u64 {
+    match profile {
+        FaceProfile::Rectangle => 0u64,
+        FaceProfile::Taper(t) => (1u64 << 32) | (*t as f32).to_bits() as u64,
+        FaceProfile::Triangle { peak_offset } => {
+            (2u64 << 32) | (*peak_offset as f32).to_bits() as u64
+        }
+        FaceProfile::Trapezoid { top_width, offset_x } => {
+            let tw = (*top_width as f32).to_bits() as u64;
+            let ox = (*offset_x as f32).to_bits() as u64;
+            (3u64 << 56) ^ (tw << 20) ^ ox
+        }
+        FaceProfile::Polygon(pts) => pts
+            .iter()
+            .enumerate()
+            .fold(4u64 << 56, |acc, (i, p)| {
+                let hx = (p.x as f32).to_bits() as u64;
+                let hy = (p.y as f32).to_bits() as u64;
+                acc ^ hx.wrapping_mul(31u64.wrapping_pow(i as u32 + 1)) ^ hy.wrapping_mul(37)
+            }),
     }
 }
 
