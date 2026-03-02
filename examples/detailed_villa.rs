@@ -22,6 +22,7 @@
 mod common;
 
 use bevy::prelude::*;
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_symbios_shape::prelude::*;
 use bevy_symbios_texture::{
     SymbiosTexturePlugin,
@@ -37,9 +38,8 @@ use bevy_symbios_texture::{
     window::WindowConfig,
 };
 use common::{
-    BuildingState, InterpreterFactory, MainCamera, MutationConfig, OrbitConfig,
-    PendingMaterialTexture, ScopeComputer, apply_textures, mutate_on_click, orbit_camera,
-    setup_lighting, spawn_building, sum_absolute_splits,
+    BuildingState, InterpreterFactory, MutationConfig, PendingMaterialTexture, ScopeComputer,
+    apply_textures, mutate_on_click, setup_lighting, spawn_building, sum_absolute_splits,
 };
 use rand::{SeedableRng, rngs::StdRng};
 use symbios_genetics::Genotype;
@@ -82,7 +82,12 @@ fn scope_from_genotype(genotype: &ShapeGenotype) -> DVec3 {
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, BevySymbiosShapePlugin, SymbiosTexturePlugin))
+        .add_plugins((
+            DefaultPlugins,
+            BevySymbiosShapePlugin,
+            SymbiosTexturePlugin,
+            PanOrbitCameraPlugin,
+        ))
         .init_resource::<BuildingState>()
         .init_resource::<TextureMutationTracker>()
         .insert_resource(MutationConfig {
@@ -94,11 +99,15 @@ fn main() {
         .insert_resource(ScopeComputer(Box::new(scope_from_genotype)))
         .add_systems(
             Startup,
-            (setup_lighting, setup_scene, (setup_materials, spawn_building).chain()),
+            (
+                setup_lighting,
+                setup_scene,
+                (setup_materials, spawn_building).chain(),
+            ),
         )
         .add_systems(
             Update,
-            (orbit_camera, apply_textures, mutate_on_click, handle_texture_mutation),
+            (apply_textures, mutate_on_click, handle_texture_mutation),
         )
         .run();
 }
@@ -108,14 +117,18 @@ fn setup_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.insert_resource(OrbitConfig {
-        target: Vec3::new(8.0, 5.0, 7.0),
-        radius: 35.0,
-        height: 12.0,
-        period_secs: 40.0,
-    });
-
-    commands.spawn((Camera3d::default(), MainCamera));
+    commands.spawn((
+        PanOrbitCamera {
+            focus: Vec3::ZERO,
+            radius: Some(50.0),
+            pitch: Some(std::f32::consts::FRAC_PI_6),
+            yaw: Some(std::f32::consts::FRAC_PI_4),
+            button_orbit: MouseButton::Right,
+            button_pan: MouseButton::Middle,
+            ..default()
+        },
+        Camera3d::default(),
+    ));
 
     // Grass lawn centred on the lot footprint (20 × 16 at origin → centre ≈ 8, 0, 7)
     let grass = materials.add(StandardMaterial {
@@ -235,10 +248,12 @@ fn setup_materials(
     commands.spawn((
         PendingTexture::window(
             WindowConfig {
-                panes_x: 1,
+                panes_x: 2,
                 panes_y: 2,
-                frame_width: 0.02,
+                frame_width: 0.1,
                 glass_opacity: 0.3,
+                mullion_thickness: 0.12,
+                corner_radius: 0.18,
                 ..default()
             },
             512,
@@ -305,7 +320,12 @@ fn setup_materials(
     registry.register_stretch_mesh("Door"); // Front wood door
     registry.register_stretch_mesh("GDoor"); // Garage door panel
 
-    commands.insert_resource(VillaMaterials { brick, stucco, concrete, shingle });
+    commands.insert_resource(VillaMaterials {
+        brick,
+        stucco,
+        concrete,
+        shingle,
+    });
     commands.insert_resource(VillaTextureConfigs {
         brick: brick_cfg,
         stucco: stucco_cfg,
@@ -365,7 +385,7 @@ fn build_interpreter() -> Interpreter {
     interp.add_rule(
         "MainRoof",
         symbios_shape::grammar::parse_ops(
-            "Roof(Gable, 35, 0.6) { Slope: ShingleSlope | GableEnd: GableWall }",
+            "Roof(DutchGable, 35, overhang=0.6, tier=0.6) { Slope: ShingleSlope | GableEnd: GableWall }",
         )
         .unwrap(),
     );
@@ -586,8 +606,7 @@ fn handle_texture_mutation(
         mat.base_color = Color::srgb(br, bg, bb);
         mat.base_color_texture = None;
         let aspect = tex_configs.brick.aspect_ratio as f32;
-        mat.uv_transform =
-            bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0));
+        mat.uv_transform = bevy::math::Affine2::from_scale(Vec2::new(1.0 / (aspect * aspect), 1.0));
     }
 
     commands.spawn((

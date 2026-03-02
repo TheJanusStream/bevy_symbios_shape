@@ -18,15 +18,15 @@
 mod common;
 
 use bevy::prelude::*;
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_symbios_shape::prelude::*;
 use bevy_symbios_texture::{
     SymbiosTexturePlugin, async_gen::PendingTexture, ground::GroundConfig, plank::PlankConfig,
     rock::RockConfig, shingle::ShingleConfig, stucco::StuccoConfig, window::WindowConfig,
 };
 use common::{
-    BuildingState, InterpreterFactory, MainCamera, MutationConfig, OrbitConfig,
-    PendingMaterialTexture, ScopeComputer, apply_textures, mutate_on_click, orbit_camera,
-    setup_lighting, spawn_building,
+    BuildingState, InterpreterFactory, MutationConfig, PendingMaterialTexture, ScopeComputer,
+    apply_textures, mutate_on_click, setup_lighting, spawn_building,
 };
 use rand::{SeedableRng, rngs::StdRng};
 use symbios_genetics::Genotype;
@@ -61,7 +61,12 @@ fn scope_from_genotype(_genotype: &ShapeGenotype) -> DVec3 {
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, BevySymbiosShapePlugin, SymbiosTexturePlugin))
+        .add_plugins((
+            DefaultPlugins,
+            BevySymbiosShapePlugin,
+            SymbiosTexturePlugin,
+            PanOrbitCameraPlugin,
+        ))
         .init_resource::<BuildingState>()
         .init_resource::<TextureMutationTracker>()
         .insert_resource(MutationConfig {
@@ -81,12 +86,7 @@ fn main() {
         )
         .add_systems(
             Update,
-            (
-                orbit_camera,
-                apply_textures,
-                mutate_on_click,
-                handle_texture_mutation,
-            ),
+            (apply_textures, mutate_on_click, handle_texture_mutation),
         )
         .run();
 }
@@ -96,14 +96,18 @@ fn setup_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.insert_resource(OrbitConfig {
-        target: Vec3::new(37.5, 15.0, 37.5),
-        radius: 85.0,
-        height: 45.0,
-        period_secs: 60.0,
-    });
-
-    commands.spawn((Camera3d::default(), MainCamera));
+    commands.spawn((
+        PanOrbitCamera {
+            focus: Vec3::ZERO,
+            radius: Some(50.0),
+            pitch: Some(std::f32::consts::FRAC_PI_6),
+            yaw: Some(std::f32::consts::FRAC_PI_4),
+            button_orbit: MouseButton::Right,
+            button_pan: MouseButton::Middle,
+            ..default()
+        },
+        Camera3d::default(),
+    ));
 
     // Vast grassy landscape
     let grass = materials.add(StandardMaterial {

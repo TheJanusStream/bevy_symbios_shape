@@ -24,31 +24,7 @@ use symbios_shape::{
 #[derive(Component)]
 pub struct PendingMaterialTexture(pub Handle<StandardMaterial>);
 
-/// Marker for the orbiting camera entity.
-#[derive(Component)]
-pub struct MainCamera;
-
 // ── Resources ─────────────────────────────────────────────────────────────────
-
-/// Controls the parameters of [`orbit_camera`].
-#[derive(Resource)]
-pub struct OrbitConfig {
-    pub target: Vec3,
-    pub radius: f32,
-    pub height: f32,
-    pub period_secs: f32,
-}
-
-impl Default for OrbitConfig {
-    fn default() -> Self {
-        Self {
-            target: Vec3::ZERO,
-            radius: 35.0,
-            height: 12.0,
-            period_secs: 40.0,
-        }
-    }
-}
 
 /// Tracks the live building entity and the grammar genotype between mutations.
 #[derive(Resource, Default)]
@@ -102,20 +78,6 @@ pub fn setup_lighting(mut commands: Commands) {
         },
         Transform::from_xyz(20.0, 35.0, -15.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-}
-
-/// Continuously orbits the [`MainCamera`] around [`OrbitConfig::target`].
-pub fn orbit_camera(
-    config: Res<OrbitConfig>,
-    time: Res<Time>,
-    mut query: Query<&mut Transform, With<MainCamera>>,
-) {
-    let angle = time.elapsed_secs() * std::f32::consts::TAU / config.period_secs;
-    for mut transform in &mut query {
-        let x = config.target.x + config.radius * angle.cos();
-        let z = config.target.z + config.radius * angle.sin();
-        *transform = Transform::from_xyz(x, config.height, z).looking_at(config.target, Vec3::Y);
-    }
 }
 
 /// Applies generated albedo / normal / ORM textures to their target material
