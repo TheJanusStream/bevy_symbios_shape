@@ -339,222 +339,120 @@ fn build_interpreter() -> Interpreter {
     let mut interp = Interpreter::new();
     interp.seed = 99;
 
-    // ── 1. Massing ───────────────────────────────────────────────────────────
-    interp.add_rule(
-        "Lot",
-        // house_x=14, garage_x=6
-        symbios_shape::grammar::parse_ops("Split(X) { 14: HouseMass | 6: GarageMass }").unwrap(),
-    );
-    interp.add_rule(
-        "HouseMass",
-        // deck_z=3, house_z=13
-        symbios_shape::grammar::parse_ops("Split(Z) { 3: DeckArea | 13: MainHouse }").unwrap(),
-    );
-    interp.add_rule(
-        "GarageMass",
-        // driveway_z=4, garage_z=12
-        symbios_shape::grammar::parse_ops("Split(Z) { 4: Driveway | 12: GarageStruct }").unwrap(),
-    );
-
-    // ── 2. Platforms & Ground ────────────────────────────────────────────────
-    interp.add_rule(
-        "DeckArea",
-        symbios_shape::grammar::parse_ops("Extrude(0.3) Mat(\"Wood\") I(\"Deck\")").unwrap(),
-    );
-    interp.add_rule(
-        "Driveway",
-        symbios_shape::grammar::parse_ops("Extrude(0.1) Mat(\"Pavers\") I(\"Drive\")").unwrap(),
-    );
-
-    // ── 3. Main House Volume ─────────────────────────────────────────────────
-    interp.add_rule(
-        "MainHouse",
-        symbios_shape::grammar::parse_ops("Extrude(9.5) Split(Y) { 3.5: GroundFloor | 0.3: BeltCourse | 3.2: UpperFloor | 0.3: RoofFascia | 2.2: MainRoof }").unwrap(),
-    );
-
-    // ── 4. Garage Volume ─────────────────────────────────────────────────────
-    interp.add_rule(
-        "GarageStruct",
-        symbios_shape::grammar::parse_ops(
+    let rules = [
+        // ── 1. Massing ───────────────────────────────────────────────────────────
+        ("Lot", "Split(X) { 14: HouseMass | 6: GarageMass }"),
+        ("HouseMass", "Split(Z) { 3: DeckArea | 13: MainHouse }"),
+        ("GarageMass", "Split(Z) { 4: Driveway | 12: GarageStruct }"),
+        // ── 2. Platforms & Ground ────────────────────────────────────────────────
+        ("DeckArea", "Extrude(0.3) Mat(\"Wood\") I(\"Deck\")"),
+        ("Driveway", "Extrude(0.1) Mat(\"Pavers\") I(\"Drive\")"),
+        // ── 3. Main House Volume ─────────────────────────────────────────────────
+        (
+            "MainHouse",
+            "Extrude(9.5) Split(Y) { 3.5: GroundFloor | 0.3: BeltCourse | 3.2: UpperFloor | 0.3: RoofFascia | 2.2: MainRoof }",
+        ),
+        // ── 4. Garage Volume ─────────────────────────────────────────────────────
+        (
+            "GarageStruct",
             "Extrude(4.0) Split(Y) { 3.5: GarageBody | 0.5: GarageRoof }",
-        )
-        .unwrap(),
-    );
-
-    // ── 5. Roofs ─────────────────────────────────────────────────────────────
-    interp.add_rule(
-        "MainRoof",
-        symbios_shape::grammar::parse_ops(
+        ),
+        // ── 5. Roofs ─────────────────────────────────────────────────────────────
+        (
+            "MainRoof",
             "Roof(Gable, 30) { Slope: ShingleSlope | GableEnd: GableWall }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "ShingleSlope",
-        symbios_shape::grammar::parse_ops("Mat(\"Shingle\") I(\"RoofTile\")").unwrap(),
-    );
-    interp.add_rule(
-        "GableWall",
-        symbios_shape::grammar::parse_ops("Mat(\"Stucco\") I(\"Wall\")").unwrap(),
-    );
-    interp.add_rule(
-        "GarageRoof",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Top: FlatRoof | Side: GarageFascia }")
-            .unwrap(),
-    );
-    interp.add_rule(
-        "GarageFascia",
-        symbios_shape::grammar::parse_ops("Extrude(0.1) Mat(\"Metal\") I(\"Fascia\")").unwrap(),
-    );
-    interp.add_rule(
-        "FlatRoof",
-        symbios_shape::grammar::parse_ops("Mat(\"Metal\") I(\"GarageRoofTile\")").unwrap(),
-    );
-    interp.add_rule(
-        "BeltCourse",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Side: BeltFace }").unwrap(),
-    );
-    interp.add_rule(
-        "BeltFace",
-        symbios_shape::grammar::parse_ops("Extrude(0.25) Mat(\"Concrete\") I(\"Trim\")").unwrap(),
-    );
-    interp.add_rule(
-        "RoofFascia",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Side: FasciaFace }").unwrap(),
-    );
-    interp.add_rule(
-        "FasciaFace",
-        symbios_shape::grammar::parse_ops("Extrude(0.05) Mat(\"Metal\") I(\"Fascia\")").unwrap(),
-    );
-
-    // ── 6. Facades ───────────────────────────────────────────────────────────
-    interp.add_rule(
-        "GroundFloor",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Front: FrontEntryFacade | Back: SideFacade | Left: SideFacade | Right: SideFacade }").unwrap(),
-    );
-    interp.add_rule(
-        "FrontEntryFacade",
-        symbios_shape::grammar::parse_ops("Split(X) { 1.5: BrickWall | 2.5: EntryDoor | 1.0: BrickWall | 4.0: PictureWindow | ~1: BrickWall }").unwrap(),
-    );
-    interp.add_rule(
-        "SideFacade",
-        symbios_shape::grammar::parse_ops("Repeat(X, 4.0) { SideBay }").unwrap(),
-    );
-    interp.add_rule(
-        "SideBay",
-        symbios_shape::grammar::parse_ops(
+        ),
+        ("ShingleSlope", "Mat(\"Shingle\") I(\"RoofTile\")"),
+        ("GableWall", "Mat(\"Stucco\") I(\"Wall\")"),
+        (
+            "GarageRoof",
+            "Comp(Faces) { Top: FlatRoof | Side: GarageFascia }",
+        ),
+        ("GarageFascia", "Extrude(0.1) Mat(\"Metal\") I(\"Fascia\")"),
+        ("FlatRoof", "Mat(\"Metal\") I(\"GarageRoofTile\")"),
+        ("BeltCourse", "Comp(Faces) { Side: BeltFace }"),
+        ("BeltFace", "Extrude(0.25) Mat(\"Concrete\") I(\"Trim\")"),
+        ("RoofFascia", "Comp(Faces) { Side: FasciaFace }"),
+        ("FasciaFace", "Extrude(0.05) Mat(\"Metal\") I(\"Fascia\")"),
+        // ── 6. Facades ───────────────────────────────────────────────────────────
+        (
+            "GroundFloor",
+            "Comp(Faces) { Front: FrontEntryFacade | Back: SideFacade | Left: SideFacade | Right: SideFacade }",
+        ),
+        (
+            "FrontEntryFacade",
+            "Split(X) { 1.5: BrickWall | 2.5: EntryDoor | 1.0: BrickWall | 4.0: PictureWindow | ~1: BrickWall }",
+        ),
+        ("SideFacade", "Repeat(X, 4.0) { SideBay }"),
+        (
+            "SideBay",
             "Split(X) { ~1: BrickWall | 2.0: StandardWindowBrick | ~1: BrickWall }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "UpperFloor",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Side: UpperFacade }").unwrap(),
-    );
-    interp.add_rule(
-        "UpperFacade",
-        symbios_shape::grammar::parse_ops("Repeat(X, 3.5) { UpperBay }").unwrap(),
-    );
-    interp.add_rule(
-        "UpperBay",
-        symbios_shape::grammar::parse_ops(
+        ),
+        ("UpperFloor", "Comp(Faces) { Side: UpperFacade }"),
+        ("UpperFacade", "Repeat(X, 3.5) { UpperBay }"),
+        (
+            "UpperBay",
             "Split(X) { ~1: StuccoWall | 1.5: StandardWindowStucco | ~1: StuccoWall }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "GarageBody",
-        symbios_shape::grammar::parse_ops("Comp(Faces) { Front: GarageFront | Back: BrickWall | Left: BrickWall | Right: BrickWall }").unwrap(),
-    );
-    interp.add_rule(
-        "GarageFront",
-        symbios_shape::grammar::parse_ops(
+        ),
+        (
+            "GarageBody",
+            "Comp(Faces) { Front: GarageFront | Back: BrickWall | Left: BrickWall | Right: BrickWall }",
+        ),
+        (
+            "GarageFront",
             "Split(X) { ~1: BrickWall | 5.0: GarageDoor | ~1: BrickWall }",
-        )
-        .unwrap(),
-    );
-
-    // ── 7. Windows & Walls ───────────────────────────────────────────────────
-    interp.add_rule(
-        "StandardWindowBrick",
-        symbios_shape::grammar::parse_ops(
+        ),
+        // ── 7. Windows & Walls ───────────────────────────────────────────────────
+        (
+            "StandardWindowBrick",
             "Split(Y) { 0.9: BrickWall | 1.6: WinAssembly | ~1: BrickWall }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "StandardWindowStucco",
-        symbios_shape::grammar::parse_ops(
+        ),
+        (
+            "StandardWindowStucco",
             "Split(Y) { 0.9: StuccoWall | 1.6: WinAssembly | ~1: StuccoWall }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "PictureWindow",
-        symbios_shape::grammar::parse_ops(
+        ),
+        (
+            "PictureWindow",
             "Split(Y) { 0.8: BrickWall | 2.2: WinAssembly | ~1: BrickWall }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "WinAssembly",
-        symbios_shape::grammar::parse_ops(
+        ),
+        (
+            "WinAssembly",
             "Split(X) { 0.15: ConcreteFrame | ~1: WinCenter | 0.15: ConcreteFrame }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "WinCenter",
-        symbios_shape::grammar::parse_ops(
+        ),
+        (
+            "WinCenter",
             "Split(Y) { 0.15: ConcreteFrame | ~1: GlassPane | 0.15: ConcreteFrame }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "ConcreteFrame",
-        symbios_shape::grammar::parse_ops("Extrude(0.25) Mat(\"Concrete\") I(\"Frame\")").unwrap(),
-    );
-    interp.add_rule(
-        "GlassPane",
-        symbios_shape::grammar::parse_ops("Extrude(0.05) Mat(\"Glass\") I(\"Pane\")").unwrap(),
-    );
-    interp.add_rule(
-        "EntryDoor",
-        symbios_shape::grammar::parse_ops("Split(Y) { 2.4: DoorAssembly | ~1: BrickWall }")
-            .unwrap(),
-    );
-    interp.add_rule(
-        "DoorAssembly",
-        symbios_shape::grammar::parse_ops(
+        ),
+        (
+            "ConcreteFrame",
+            "Extrude(0.25) Mat(\"Concrete\") I(\"Frame\")",
+        ),
+        ("GlassPane", "Extrude(0.05) Mat(\"Glass\") I(\"Pane\")"),
+        (
+            "EntryDoor",
+            "Split(Y) { 2.4: DoorAssembly | ~1: BrickWall }",
+        ),
+        (
+            "DoorAssembly",
             "Split(X) { 0.15: ConcreteFrame | ~1: DoorPanel | 0.15: ConcreteFrame }",
-        )
-        .unwrap(),
-    );
-    interp.add_rule(
-        "DoorPanel",
-        symbios_shape::grammar::parse_ops("Split(Y) { ~1: WoodPanel | 0.15: ConcreteFrame }")
-            .unwrap(),
-    );
-    interp.add_rule(
-        "WoodPanel",
-        symbios_shape::grammar::parse_ops("Extrude(0.1) Mat(\"Wood\") I(\"Door\")").unwrap(),
-    );
-    interp.add_rule(
-        "GarageDoor",
-        symbios_shape::grammar::parse_ops("Split(Y) { 2.5: GaragePanel | ~1: BrickWall }").unwrap(),
-    );
-    interp.add_rule(
-        "GaragePanel",
-        symbios_shape::grammar::parse_ops("Extrude(0.1) Mat(\"Metal\") I(\"GDoor\")").unwrap(),
-    );
-    interp.add_rule(
-        "BrickWall",
-        symbios_shape::grammar::parse_ops("Extrude(0.2) Mat(\"Brick\") I(\"Wall\")").unwrap(),
-    );
-    interp.add_rule(
-        "StuccoWall",
-        symbios_shape::grammar::parse_ops("Extrude(0.2) Mat(\"Stucco\") I(\"Wall\")").unwrap(),
-    );
+        ),
+        (
+            "DoorPanel",
+            "Split(Y) { ~1: WoodPanel | 0.15: ConcreteFrame }",
+        ),
+        ("WoodPanel", "Extrude(0.1) Mat(\"Wood\") I(\"Door\")"),
+        (
+            "GarageDoor",
+            "Split(Y) { 2.5: GaragePanel | ~1: BrickWall }",
+        ),
+        ("GaragePanel", "Extrude(0.1) Mat(\"Metal\") I(\"GDoor\")"),
+        ("BrickWall", "Extrude(0.2) Mat(\"Brick\") I(\"Wall\")"),
+        ("StuccoWall", "Extrude(0.2) Mat(\"Stucco\") I(\"Wall\")"),
+    ];
+
+    for (name, ops_str) in rules {
+        interp.add_rule(name, symbios_shape::grammar::parse_ops(ops_str).unwrap());
+    }
 
     interp
 }
