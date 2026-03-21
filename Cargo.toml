@@ -16,9 +16,9 @@ egui = ["dep:bevy_egui"]
 
 [dependencies]
 bevy = "0.18"
-symbios-shape = { path = "../symbios-shape" }
+symbios-shape = "0.1"
 bevy_egui = { version = "0.39", optional = true }
-bevy_symbios_texture = { path = "../bevy_symbios_texture" }
+bevy_symbios_texture = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]

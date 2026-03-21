@@ -49,8 +49,11 @@ pub trait SpawnShapeExt {
     ///
     /// For each terminal:
     /// - If `mesh_id` is registered in `registry` → spawn a [`SceneRoot`] child.
-    /// - Otherwise → generate a procedural tapered-prism mesh and spawn
-    ///   [`Mesh3d`] + [`MeshMaterial3d`].
+    /// - Otherwise → generate a procedural mesh via [`build_profiled_mesh`]
+    ///   (supports tapered prisms, triangles, trapezoids, and arbitrary polygons)
+    ///   and spawn [`Mesh3d`] + [`MeshMaterial3d`].
+    ///
+    /// [`build_profiled_mesh`]: crate::mesh::build_profiled_mesh
     ///
     /// For materials:
     /// - If `terminal.material` is registered in `registry` → use that handle.

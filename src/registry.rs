@@ -7,14 +7,14 @@
 //!
 //! When the spawner resolves a [`Terminal`]:
 //! 1. If `mesh_id` is registered → use the registered [`Handle<Scene>`].
-//! 2. Otherwise → fall back to a procedural [`build_tapered_cuboid`] mesh.
+//! 2. Otherwise → fall back to a procedural mesh via [`build_profiled_mesh`].
 //!
 //! For materials:
 //! 1. If `terminal.material` is `Some(id)` and `id` is registered → use registered handle.
 //! 2. Otherwise → fall back to the registry's default material.
 //!
 //! [`Terminal`]: symbios_shape::Terminal
-//! [`build_tapered_cuboid`]: crate::mesh::build_tapered_cuboid
+//! [`build_profiled_mesh`]: crate::mesh::build_profiled_mesh
 
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::{Handle, Resource, Scene, StandardMaterial};

@@ -46,7 +46,7 @@
 //! | Module | Purpose |
 //! |---|---|
 //! | [`transform`] | `scope_to_transform` — Sim-to-Real coordinate translation |
-//! | [`mesh`] | `build_tapered_cuboid` — procedural tapered prism mesh |
+//! | [`mesh`] | `build_profiled_mesh` / `build_tapered_cuboid` — procedural mesh generation |
 //! | [`registry`] | [`ShapeRegistry`] — asset routing table |
 //! | [`spawner`] | [`SpawnShapeExt`] — `Commands` extension trait |
 
