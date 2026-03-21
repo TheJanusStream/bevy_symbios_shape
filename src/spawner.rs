@@ -186,10 +186,13 @@ impl ProfileKey {
         match profile {
             FaceProfile::Rectangle => Self::Rectangle,
             FaceProfile::Taper(t) => Self::Taper((*t as f32).to_bits()),
-            FaceProfile::Triangle { peak_offset } => Self::Triangle((*peak_offset as f32).to_bits()),
-            FaceProfile::Trapezoid { top_width, offset_x } => {
-                Self::Trapezoid((*top_width as f32).to_bits(), (*offset_x as f32).to_bits())
+            FaceProfile::Triangle { peak_offset } => {
+                Self::Triangle((*peak_offset as f32).to_bits())
             }
+            FaceProfile::Trapezoid {
+                top_width,
+                offset_x,
+            } => Self::Trapezoid((*top_width as f32).to_bits(), (*offset_x as f32).to_bits()),
             FaceProfile::Polygon(pts) => Self::Polygon(
                 pts.iter()
                     .map(|p| ((p.x as f32).to_bits(), (p.y as f32).to_bits()))

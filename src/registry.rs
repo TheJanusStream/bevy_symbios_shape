@@ -68,7 +68,7 @@ impl ShapeRegistry {
     /// Checks if the given mesh or material is flagged to stretch UVs.
     pub fn should_stretch_uvs(&self, mesh_id: &str, mat_id: Option<&str>) -> bool {
         self.stretch_uv_meshes.contains(mesh_id)
-            || mat_id.map_or(false, |m| self.stretch_uv_materials.contains(m))
+            || mat_id.is_some_and(|m| self.stretch_uv_materials.contains(m))
     }
 
     /// Returns the scene handle for `id`, if registered.
