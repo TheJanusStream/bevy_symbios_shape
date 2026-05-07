@@ -358,15 +358,17 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
 
                     ShapeOp::Repeat {
                         axis,
-                        tile_size,
+                        tile_sizes,
                         rule,
                     } => {
-                        let (rx, ry, rz) = match axis {
-                            Axis::X => (*tile_size, sy, sz),
-                            Axis::Y => (sx, *tile_size, sz),
-                            Axis::Z => (sx, sy, *tile_size),
-                        };
-                        queue.push_back((rule.clone(), rx, ry, rz));
+                        for &tile_size in tile_sizes {
+                            let (rx, ry, rz) = match axis {
+                                Axis::X => (tile_size, sy, sz),
+                                Axis::Y => (sx, tile_size, sz),
+                                Axis::Z => (sx, sy, tile_size),
+                            };
+                            queue.push_back((rule.clone(), rx, ry, rz));
+                        }
                     }
 
                     ShapeOp::Rule(name) => {

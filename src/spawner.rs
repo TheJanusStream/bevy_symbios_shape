@@ -12,6 +12,7 @@
 //!     registry: Res<ShapeRegistry>,
 //!     mut meshes: ResMut<Assets<Mesh>>,
 //!     mut materials: ResMut<Assets<StandardMaterial>>,
+//!     mut cache: ResMut<ShapeMeshCache>,
 //! ) {
 //!     let mut interp = Interpreter::new();
 //!     interp.add_rule("Lot", parse_ops("Extrude(12) I(\"Building\")").unwrap());
@@ -23,21 +24,25 @@
 //!     );
 //!
 //!     commands
-//!         .spawn_shape(&interp, footprint, "Lot", &registry, &mut meshes, &mut materials)
+//!         .spawn_shape(&interp, footprint, "Lot", &registry, &mut meshes, &mut materials, &mut cache)
 //!         .unwrap();
 //! }
 //! ```
 
 use bevy::color::Color;
-use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use symbios_shape::{FaceProfile, Interpreter, Scope, ShapeError};
+use symbios_shape::{Interpreter, Scope, ShapeError};
 
+use crate::cache::{MeshCacheKey, ProfileKey, ShapeMeshCache};
+use crate::mass::TerminalMass;
 use crate::mesh::build_profiled_mesh;
+use crate::query::LastDerivedModel;
 use crate::registry::ShapeRegistry;
+use crate::snap::{SnapPlane, SnapPlanes};
 use crate::transform::scope_to_transform;
 
 /// Extension trait on [`Commands`] for spawning CGA shape grammar outputs as Bevy entities.
+#[allow(clippy::too_many_arguments)]
 pub trait SpawnShapeExt {
     /// Derives the shape grammar starting from `root_scope` / `root_rule`, then
     /// spawns the resulting [`Terminal`] nodes as a hierarchy of Bevy entities.
@@ -74,6 +79,7 @@ pub trait SpawnShapeExt {
         registry: &ShapeRegistry,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
+        cache: &mut ShapeMeshCache,
     ) -> Result<Entity, ShapeError>;
 }
 
@@ -86,8 +92,15 @@ impl SpawnShapeExt for Commands<'_, '_> {
         registry: &ShapeRegistry,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
+        cache: &mut ShapeMeshCache,
     ) -> Result<Entity, ShapeError> {
         let model = interpreter.derive(root_scope, root_rule)?;
+
+        // Surface this derivation's snap-plane recordings as a resource so
+        // downstream systems can read them. Last-spawn wins; consumers that
+        // need to retain older planes should clone in a post-update system.
+        let snap_planes: Vec<SnapPlane> = model.snap_planes.iter().map(SnapPlane::from).collect();
+        self.insert_resource(SnapPlanes(snap_planes));
 
         // Root grouping entity — children use world-space transforms as their local
         // transforms, so the root sits at the world origin with no offset.
@@ -97,23 +110,14 @@ impl SpawnShapeExt for Commands<'_, '_> {
             .spawn((Transform::default(), Visibility::default()))
             .id();
 
-        // Cache procedural mesh handles within this spawn call so identical geometry
-        // (same profile + size) reuses one GPU upload instead of allocating a separate
-        // Mesh asset per terminal.  Key is bit-exact f32 values; floating-point
-        // equality is intentional here (same grammar → same values).
-        let mut mesh_cache: HashMap<(ProfileKey, u32, u32, u32, bool), Handle<Mesh>> =
-            HashMap::new();
-
         for terminal in &model.terminals {
             let transform = scope_to_transform(&terminal.scope);
 
-            if let Some(scene_handle) = registry.get_mesh(&terminal.mesh_id) {
+            let child = if let Some(scene_handle) = registry.get_mesh(&terminal.mesh_id) {
                 // Registered asset: spawn as a scene child.
                 // The scene is assumed to be unit-scale; scope_to_transform provides scale.
-                let child = self
-                    .spawn((SceneRoot(scene_handle.clone()), transform))
-                    .id();
-                self.entity(root).add_child(child);
+                self.spawn((SceneRoot(scene_handle.clone()), transform))
+                    .id()
             } else {
                 // Procedural fallback: generate a tapered cuboid mesh.
                 let size = Vec3::new(
@@ -122,30 +126,29 @@ impl SpawnShapeExt for Commands<'_, '_> {
                     terminal.scope.size.z as f32,
                 );
 
-                let stretch_uvs =
-                    registry.should_stretch_uvs(&terminal.mesh_id, terminal.material.as_deref());
-
-                let mesh_key = (
-                    ProfileKey::from_profile(&terminal.face_profile),
-                    size.x.to_bits(),
-                    size.y.to_bits(),
-                    size.z.to_bits(),
-                    stretch_uvs,
+                let stretch_uvs = registry.should_stretch_uvs(
+                    &terminal.mesh_id,
+                    terminal.material.as_ref().map(|m| m.id.as_str()),
                 );
 
-                let mesh_handle = mesh_cache
-                    .entry(mesh_key)
-                    .or_insert_with(|| {
-                        meshes.add(build_profiled_mesh(
-                            &terminal.face_profile,
-                            size,
-                            stretch_uvs,
-                        ))
-                    })
-                    .clone();
+                let mesh_key = MeshCacheKey {
+                    profile: ProfileKey::from_profile(&terminal.face_profile),
+                    size_x_bits: size.x.to_bits(),
+                    size_y_bits: size.y.to_bits(),
+                    size_z_bits: size.z.to_bits(),
+                    stretch_uvs,
+                };
+
+                let mesh_handle = cache.get_or_insert_with(mesh_key, || {
+                    meshes.add(build_profiled_mesh(
+                        &terminal.face_profile,
+                        size,
+                        stretch_uvs,
+                    ))
+                });
 
                 let material_handle = registry
-                    .resolve_material(terminal.material.as_deref())
+                    .resolve_material(terminal.material.as_ref().map(|m| m.id.as_str()))
                     .unwrap_or_else(|| {
                         // Derive a stable grey-ish color from the mesh_id string so
                         // different unknown IDs are visually distinguishable.
@@ -156,49 +159,26 @@ impl SpawnShapeExt for Commands<'_, '_> {
                         })
                     });
 
-                let child = self
-                    .spawn((
-                        Mesh3d(mesh_handle),
-                        MeshMaterial3d(material_handle),
-                        transform,
-                    ))
-                    .id();
-                self.entity(root).add_child(child);
+                self.spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(material_handle),
+                    transform,
+                ))
+                .id()
+            };
+
+            if let Some(mp) = terminal.mass_properties.as_ref() {
+                self.entity(child).insert(TerminalMass::from(mp));
             }
+
+            self.entity(root).add_child(child);
         }
+
+        // Hand the full derivation to downstream systems for spatial queries.
+        // Moves the model after the for-loop borrow ends.
+        self.insert_resource(LastDerivedModel(model));
 
         Ok(root)
-    }
-}
-
-/// A collision-free hashable key for `FaceProfile`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum ProfileKey {
-    Rectangle,
-    Taper(u32),
-    Triangle(u32),
-    Trapezoid(u32, u32),
-    Polygon(Vec<(u32, u32)>),
-}
-
-impl ProfileKey {
-    fn from_profile(profile: &FaceProfile) -> Self {
-        match profile {
-            FaceProfile::Rectangle => Self::Rectangle,
-            FaceProfile::Taper(t) => Self::Taper((*t as f32).to_bits()),
-            FaceProfile::Triangle { peak_offset } => {
-                Self::Triangle((*peak_offset as f32).to_bits())
-            }
-            FaceProfile::Trapezoid {
-                top_width,
-                offset_x,
-            } => Self::Trapezoid((*top_width as f32).to_bits(), (*offset_x as f32).to_bits()),
-            FaceProfile::Polygon(pts) => Self::Polygon(
-                pts.iter()
-                    .map(|p| ((p.x as f32).to_bits(), (p.y as f32).to_bits()))
-                    .collect(),
-            ),
-        }
     }
 }
 
@@ -214,6 +194,9 @@ fn string_to_hue(s: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use symbios_shape::grammar::parse_ops;
+    use symbios_shape::{Interpreter, Quat as DQuat, Scope, Vec3 as DVec3};
 
     #[test]
     fn string_to_hue_is_in_range() {
@@ -226,5 +209,330 @@ mod tests {
     #[test]
     fn string_to_hue_is_stable() {
         assert_eq!(string_to_hue("Building"), string_to_hue("Building"));
+    }
+
+    /// Builds a minimal Bevy world with the asset registries needed by `spawn_shape`.
+    fn make_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Scene>>()
+            .init_resource::<ShapeRegistry>()
+            .init_resource::<ShapeMeshCache>();
+        app
+    }
+
+    #[test]
+    fn mass_component_inserted_when_density_present() {
+        let mut interp = Interpreter::new();
+        interp.add_rule(
+            "Lot",
+            parse_ops(r#"Extrude(2) Mat("Stone", 1800) I("Wall")"#).unwrap(),
+        );
+        let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+
+        let mut app = make_app();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let count = app
+            .world_mut()
+            .query::<&TerminalMass>()
+            .iter(app.world())
+            .count();
+        assert!(
+            count >= 1,
+            "expected at least one TerminalMass component, got {count}"
+        );
+        let masses: Vec<_> = app
+            .world_mut()
+            .query::<&TerminalMass>()
+            .iter(app.world())
+            .map(|m| m.mass)
+            .collect();
+        assert!(
+            masses.iter().all(|&m| m > 0.0 && m.is_finite()),
+            "expected positive finite masses, got {masses:?}"
+        );
+    }
+
+    #[test]
+    fn snap_planes_resource_populated_after_spawn() {
+        // RegSnap("walls") records all six face planes of the current scope.
+        let mut interp = Interpreter::new();
+        interp.add_rule(
+            "Lot",
+            parse_ops(r#"Extrude(2) RegSnap("walls") I("Wall")"#).unwrap(),
+        );
+        let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+
+        let mut app = make_app();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let planes = app.world().resource::<SnapPlanes>();
+        assert_eq!(planes.len(), 6, "RegSnap should record 6 face planes");
+        assert!(
+            planes.iter().all(|p| p.label == "walls"),
+            "all planes should carry the RegSnap label"
+        );
+        assert!(
+            planes.iter().all(|p| p.normal.length() > 0.99),
+            "normals should be unit length"
+        );
+    }
+
+    #[test]
+    fn last_derived_model_populated_and_overlaps_query_works() {
+        let mut interp = Interpreter::new();
+        // Single terminal at the origin spanning (2, 2, 2).
+        interp.add_rule("Lot", parse_ops(r#"Extrude(2) I("Wall")"#).unwrap());
+        let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+
+        let mut app = make_app();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let derived = app.world().resource::<LastDerivedModel>();
+        assert!(
+            !derived.model().terminals.is_empty(),
+            "expected at least one terminal in LastDerivedModel"
+        );
+
+        // A query scope sitting on top of the terminal must overlap.
+        let near = Scope::new(
+            DVec3::new(0.5, 0.5, 0.5),
+            DQuat::IDENTITY,
+            DVec3::new(0.5, 0.5, 0.5),
+        );
+        assert!(derived.overlaps(&near), "near scope should overlap");
+
+        // A query scope 100 units away must not overlap.
+        let far = Scope::new(
+            DVec3::new(100.0, 100.0, 100.0),
+            DQuat::IDENTITY,
+            DVec3::new(0.5, 0.5, 0.5),
+        );
+        assert!(!derived.overlaps(&far), "far scope should not overlap");
+    }
+
+    #[test]
+    fn snap_planes_resource_empty_when_no_regsnap() {
+        let mut interp = Interpreter::new();
+        interp.add_rule("Lot", parse_ops(r#"Extrude(2) I("Wall")"#).unwrap());
+        let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+
+        let mut app = make_app();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let planes = app.world().resource::<SnapPlanes>();
+        assert!(
+            planes.is_empty(),
+            "expected no snap planes, got {}",
+            planes.len()
+        );
+    }
+
+    #[test]
+    fn mesh_cache_reuses_handles_across_spawns() {
+        // Same grammar, two spawns: the second spawn should hit the cache for
+        // every procedural mesh it generates. Interpreter isn't Clone, so we
+        // build it twice with the same rules.
+        fn make_interp() -> Interpreter {
+            let mut interp = Interpreter::new();
+            interp.add_rule("Lot", parse_ops(r#"Extrude(2) I("Wall")"#).unwrap());
+            interp
+        }
+        let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+
+        let mut app = make_app();
+        let interp = make_interp();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let (hits_after_first, misses_after_first, len_after_first) = {
+            let cache = app.world().resource::<ShapeMeshCache>();
+            (cache.hits(), cache.misses(), cache.len())
+        };
+        assert!(
+            misses_after_first >= 1,
+            "first spawn should miss at least once"
+        );
+        assert_eq!(hits_after_first, 0, "first spawn should not hit");
+
+        // Second spawn with an identical grammar.
+        let interp = make_interp();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let cache = app.world().resource::<ShapeMeshCache>();
+        assert_eq!(
+            cache.misses(),
+            misses_after_first,
+            "second spawn must not miss (no new keys)"
+        );
+        assert!(
+            cache.hits() > hits_after_first,
+            "second spawn must register hits"
+        );
+        assert_eq!(
+            cache.len(),
+            len_after_first,
+            "cache size should not grow on identical second spawn"
+        );
+    }
+
+    #[test]
+    fn mass_component_absent_when_no_density() {
+        let mut interp = Interpreter::new();
+        // No Mat() => no density => no MassProperties => no TerminalMass.
+        interp.add_rule("Lot", parse_ops(r#"Extrude(2) I("Wall")"#).unwrap());
+        let footprint = Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+
+        let mut app = make_app();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            "Lot",
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+
+        let count = app
+            .world_mut()
+            .query::<&TerminalMass>()
+            .iter(app.world())
+            .count();
+        assert_eq!(count, 0, "expected no TerminalMass components, got {count}");
     }
 }

@@ -22,6 +22,7 @@
 //!     registry: Res<ShapeRegistry>,
 //!     mut meshes: ResMut<Assets<Mesh>>,
 //!     mut materials: ResMut<Assets<StandardMaterial>>,
+//!     mut cache: ResMut<ShapeMeshCache>,
 //! ) {
 //!     let mut interp = Interpreter::new();
 //!     interp.add_rule("Lot",    parse_ops("Extrude(12) Split(Y) { 3: Ground | ~1: Upper | 2: Roof }").unwrap());
@@ -36,7 +37,7 @@
 //!     );
 //!
 //!     commands
-//!         .spawn_shape(&interp, footprint, "Lot", &registry, &mut meshes, &mut materials)
+//!         .spawn_shape(&interp, footprint, "Lot", &registry, &mut meshes, &mut materials, &mut cache)
 //!         .unwrap();
 //! }
 //! ```
@@ -50,21 +51,43 @@
 //! | [`registry`] | [`ShapeRegistry`] — asset routing table |
 //! | [`spawner`] | [`SpawnShapeExt`] — `Commands` extension trait |
 
+pub mod cache;
+pub mod events;
+pub mod mass;
 pub mod mesh;
+pub mod query;
 pub mod registry;
+pub mod snap;
 pub mod spawner;
 pub mod transform;
 
+pub use cache::ShapeMeshCache;
+pub use events::{
+    SpawnShapeFailed, SpawnShapeRequest, SpawnShapeSpawned, SpawnShapeSystems, handle_spawn_request,
+};
+pub use mass::TerminalMass;
+pub use query::LastDerivedModel;
 pub use registry::ShapeRegistry;
+pub use snap::{SnapPlane, SnapPlanes};
 pub use spawner::SpawnShapeExt;
 pub use transform::scope_to_transform;
+
+pub use symbios_shape::{Material, TerminalQuery, obb_overlap};
 
 /// Convenience re-exports for the most common types.
 pub mod prelude {
     pub use crate::BevySymbiosShapePlugin;
+    pub use crate::cache::ShapeMeshCache;
+    pub use crate::events::{
+        SpawnShapeFailed, SpawnShapeRequest, SpawnShapeSpawned, SpawnShapeSystems,
+    };
+    pub use crate::mass::TerminalMass;
+    pub use crate::query::LastDerivedModel;
     pub use crate::registry::ShapeRegistry;
+    pub use crate::snap::{SnapPlane, SnapPlanes};
     pub use crate::spawner::SpawnShapeExt;
     pub use crate::transform::scope_to_transform;
+    pub use symbios_shape::{TerminalQuery, obb_overlap};
 }
 
 /// Bevy plugin that registers [`ShapeRegistry`] as a default resource.
@@ -87,6 +110,10 @@ pub struct BevySymbiosShapePlugin;
 
 impl bevy::prelude::Plugin for BevySymbiosShapePlugin {
     fn build(&self, app: &mut bevy::prelude::App) {
-        app.init_resource::<ShapeRegistry>();
+        app.init_resource::<ShapeRegistry>()
+            .init_resource::<SnapPlanes>()
+            .init_resource::<LastDerivedModel>()
+            .init_resource::<ShapeMeshCache>()
+            .add_observer(handle_spawn_request);
     }
 }
