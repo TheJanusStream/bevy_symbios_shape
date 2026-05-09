@@ -55,6 +55,8 @@ pub mod cache;
 pub mod events;
 pub mod mass;
 pub mod mesh;
+#[cfg(feature = "mutation")]
+pub mod mutation;
 pub mod query;
 pub mod registry;
 pub mod snap;
@@ -66,6 +68,11 @@ pub use events::{
     SpawnShapeFailed, SpawnShapeRequest, SpawnShapeSpawned, SpawnShapeSystems, handle_spawn_request,
 };
 pub use mass::TerminalMass;
+#[cfg(feature = "mutation")]
+pub use mutation::{
+    MaterialMutationPlugin, MaterialTextureMutated, MutateMaterialsRequest, TextureConfigStore,
+    handle_mutate_request, mutate_texture_config,
+};
 pub use query::LastDerivedModel;
 pub use registry::ShapeRegistry;
 pub use snap::{SnapPlane, SnapPlanes};
@@ -88,6 +95,11 @@ pub mod prelude {
     pub use crate::spawner::SpawnShapeExt;
     pub use crate::transform::scope_to_transform;
     pub use symbios_shape::{TerminalQuery, obb_overlap};
+
+    #[cfg(feature = "mutation")]
+    pub use crate::mutation::{
+        MaterialMutationPlugin, MaterialTextureMutated, MutateMaterialsRequest, TextureConfigStore,
+    };
 }
 
 /// Bevy plugin that registers [`ShapeRegistry`] as a default resource.

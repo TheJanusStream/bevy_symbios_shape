@@ -13,11 +13,21 @@ categories = ["game-development", "mathematics"]
 [features]
 default = []
 egui = ["dep:bevy_egui"]
+# Opt-in texture-mutation surface: pulls in `bevy_symbios_texture`,
+# `symbios-genetics` (for the `Genotype` trait), and `rand`. Adds the
+# `MaterialMutationPlugin`, `TextureConfigStore` resource,
+# `MutateMaterialsRequest` event, and `MaterialTextureMutated` event so apps
+# can drive shape-grammar material evolution without re-implementing the
+# config-mutation/event-fan-out plumbing per app.
+mutation = ["dep:bevy_symbios_texture", "dep:symbios-genetics", "dep:rand"]
 
 [dependencies]
 bevy = "0.18"
 symbios-shape = { path = "../symbios-shape" }
 bevy_egui = { version = "0.39", optional = true }
+bevy_symbios_texture = { path = "../bevy_symbios_texture", optional = true }
+symbios-genetics = { path = "../symbios-genetics", optional = true }
+rand = { version = "0.9", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
