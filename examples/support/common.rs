@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use bevy::{color::palettes::css::WHITE, prelude::*};
-use bevy_symbios_shape::{ShapeRegistry, SpawnShapeExt};
+use bevy_symbios_shape::{ShapeMeshCache, ShapeRegistry, SpawnShapeExt};
 use bevy_symbios_texture::async_gen::TextureReady;
 use rand::{SeedableRng, rngs::StdRng};
 use symbios_genetics::Genotype;
@@ -106,6 +106,7 @@ pub fn spawn_building(
     registry: Res<ShapeRegistry>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cache: ResMut<ShapeMeshCache>,
     mut state: ResMut<BuildingState>,
 ) {
     let interp = (factory.0)();
@@ -122,6 +123,7 @@ pub fn spawn_building(
         &registry,
         &mut meshes,
         &mut materials,
+        &mut cache,
     ) {
         Ok(entity) => {
             info!("Spawned building (Entity {:?})", entity);
@@ -141,6 +143,7 @@ pub fn mutate_on_click(
     registry: Res<ShapeRegistry>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cache: ResMut<ShapeMeshCache>,
 ) {
     if !mouse_input.just_pressed(config.trigger_button) {
         return;
@@ -172,6 +175,7 @@ pub fn mutate_on_click(
         &registry,
         &mut meshes,
         &mut materials,
+        &mut cache,
     ) {
         Ok(entity) => {
             info!(

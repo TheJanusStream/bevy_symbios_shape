@@ -85,7 +85,7 @@ fn main() {
         .add_plugins((
             DefaultPlugins,
             BevySymbiosShapePlugin,
-            SymbiosTexturePlugin,
+            SymbiosTexturePlugin::default(),
             PanOrbitCameraPlugin,
         ))
         .init_resource::<BuildingState>()

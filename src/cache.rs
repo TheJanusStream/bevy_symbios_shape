@@ -7,6 +7,18 @@
 //!
 //! The cache is keyed by bit-exact `f32` values (`to_bits()`); identical
 //! grammar inputs yield identical floats, so equality is deterministic.
+//!
+//! # Parity with `bevy_symbios::MeshCache`
+//!
+//! This cache and `bevy_symbios::MeshCache` (the L-system mesh cache)
+//! deliberately expose the same operational vocabulary —
+//! `get_or_insert_with`, `len`, `is_empty`, `clear`, and cumulative
+//! `hits` / `misses` / `reset_stats` counters — so apps can wire
+//! procedural-mesh observability uniformly across both pipelines. The
+//! types stay separate (different keys, different value shapes:
+//! structured terminal key → single `Handle<Mesh>` here vs. opaque
+//! skeleton fingerprint → multi-material `HashMap` there) — what's shared
+//! is the API surface, not the storage.
 
 use bevy::math::DVec2;
 use bevy::platform::collections::HashMap;
