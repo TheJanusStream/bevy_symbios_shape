@@ -1,10 +1,19 @@
 //! Procedural mesh generation for CGA shape terminals.
 //!
-//! Provides [`build_profiled_mesh`] (dispatches on [`FaceProfile`]) and the lower-level
-//! [`build_tapered_cuboid`] used for `Rectangle` and `Taper` profiles.
+//! Two entry points:
 //!
-//! [`ShapeRegistry`]: crate::registry::ShapeRegistry
-//! [`Terminal`]: symbios_shape::Terminal
+//! - [`build_profiled_mesh`] dispatches on a terminal's [`FaceProfile`] and is
+//!   what [`crate::spawner::SpawnShapeExt::spawn_shape`] calls when a terminal
+//!   has no registered scene in [`crate::registry::ShapeRegistry`].
+//! - [`build_tapered_cuboid`] is the lower-level 3-D builder used for the
+//!   `Rectangle` and `Taper` profiles; the flat-face builders for
+//!   `Triangle`, `Trapezoid` and `Polygon` are private but exercised through
+//!   `build_profiled_mesh`.
+//!
+//! All meshes are emitted in *unit-mesh space* (`[-0.5, 0.5]` on each axis
+//! with non-zero extents) and rely on the caller's `Transform::scale` —
+//! provided by [`crate::transform::scope_to_transform`] — to stretch them to
+//! the actual scope extents.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::math::{DVec2, Vec2, Vec3};

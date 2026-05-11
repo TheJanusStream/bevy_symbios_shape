@@ -4,7 +4,7 @@
 //!
 //! ```ignore
 //! use bevy::prelude::*;
-//! use bevy_symbios_shape::{spawner::SpawnShapeExt, registry::ShapeRegistry};
+//! use bevy_symbios_shape::prelude::*;
 //! use symbios_shape::{Interpreter, Scope, grammar::parse_ops};
 //!
 //! fn setup(

@@ -55,17 +55,32 @@ impl ShapeRegistry {
         self.materials.insert(id.into(), handle);
     }
 
-    /// Flags a material ID to always stretch UVs [0, 1] instead of world-space tiling.
+    /// Flags a material ID so any terminal using it gets UVs in `[0, 1]`
+    /// (stretched across the face) instead of the default world-space tiling
+    /// (1 UV unit = 1 world unit).
+    ///
+    /// Use this for textures that should fit *exactly once* per face —
+    /// stained-glass windows, signage, decals — where world-space tiling
+    /// would crop or repeat the image arbitrarily.
     pub fn register_stretch_material(&mut self, id: impl Into<String>) {
         self.stretch_uv_materials.insert(id.into());
     }
 
-    /// Flags a mesh ID to always stretch UVs [0, 1] instead of world-space tiling.
+    /// Flags a mesh ID so any terminal using it gets UVs in `[0, 1]` instead
+    /// of world-space tiling. See [`register_stretch_material`] for when to
+    /// use this; this overload lets you key the override on `mesh_id` (e.g.
+    /// `"Window"`) when the material ID isn't a stable carrier.
+    ///
+    /// [`register_stretch_material`]: ShapeRegistry::register_stretch_material
     pub fn register_stretch_mesh(&mut self, id: impl Into<String>) {
         self.stretch_uv_meshes.insert(id.into());
     }
 
-    /// Checks if the given mesh or material is flagged to stretch UVs.
+    /// Returns `true` if a terminal with this `(mesh_id, material_id)` pair
+    /// should have its procedural-mesh UVs stretched into `[0, 1]` rather
+    /// than tiled in world space. Consulted by
+    /// [`SpawnShapeExt::spawn_shape`][crate::spawner::SpawnShapeExt::spawn_shape]
+    /// before building a procedural mesh.
     pub fn should_stretch_uvs(&self, mesh_id: &str, mat_id: Option<&str>) -> bool {
         self.stretch_uv_meshes.contains(mesh_id)
             || mat_id.is_some_and(|m| self.stretch_uv_materials.contains(m))

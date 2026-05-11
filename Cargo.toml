@@ -23,16 +23,16 @@ mutation = ["dep:bevy_symbios_texture", "dep:symbios-genetics", "dep:rand"]
 
 [dependencies]
 bevy = "0.18"
-symbios-shape = { path = "../symbios-shape" }
+symbios-shape = "0.2"
 bevy_egui = { version = "0.39", optional = true }
-bevy_symbios_texture = { path = "../bevy_symbios_texture", optional = true }
-symbios-genetics = { path = "../symbios-genetics", optional = true }
+bevy_symbios_texture = { version = "0.4", optional = true }
+symbios-genetics = { version = "0.2", optional = true }
 rand = { version = "0.9", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
 bevy_panorbit_camera = { version = "0.34", features = ["bevy_egui"] }
-bevy_symbios_texture = { path = "../bevy_symbios_texture" }
+bevy_symbios_texture = "0.4"
 glam = "0.30.10"
-symbios-genetics = { path = "../symbios-genetics" }
+symbios-genetics = "0.2"
 rand = "0.9"

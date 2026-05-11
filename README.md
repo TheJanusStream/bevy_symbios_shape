@@ -58,16 +58,16 @@ fn setup(
 
 ## Modules
 
-| Module | Purpose |
-| --- | --- |
-| `cache` | `ShapeMeshCache` — persistent procedural mesh cache shared across spawns |
-| `events` | `SpawnShapeRequest` / `SpawnShapeSpawned` / `SpawnShapeFailed` events + observer |
-| `mass` | `TerminalMass` Component — mass / centroid / inertia from upstream `MassProperties` |
-| `mesh` | `build_profiled_mesh` / `build_tapered_cuboid` — procedural mesh generation |
-| `query` | `LastDerivedModel` resource holding the most recently derived `ShapeModel` |
-| `registry` | `ShapeRegistry` — asset routing table (mesh IDs → scenes, material IDs → materials) |
-| `snap` | `SnapPlane` / `SnapPlanes` resource exposing `RegSnap` recordings |
-| `spawner` | `SpawnShapeExt` — `Commands` extension trait for one-call grammar derivation + spawning |
+| Module      | Purpose                                                                                 |
+|-------------|-----------------------------------------------------------------------------------------|
+| `cache`     | `ShapeMeshCache` — persistent procedural mesh cache shared across spawns                |
+| `events`    | `SpawnShapeRequest` / `SpawnShapeSpawned` / `SpawnShapeFailed` events + observer        |
+| `mass`      | `TerminalMass` Component — mass / centroid / inertia from upstream `MassProperties`     |
+| `mesh`      | `build_profiled_mesh` / `build_tapered_cuboid` — procedural mesh generation             |
+| `query`     | `LastDerivedModel` resource holding the most recently derived `ShapeModel`              |
+| `registry`  | `ShapeRegistry` — asset routing table (mesh IDs → scenes, material IDs → materials)     |
+| `snap`      | `SnapPlane` / `SnapPlanes` resource exposing `RegSnap` recordings                       |
+| `spawner`   | `SpawnShapeExt` — `Commands` extension trait for one-call grammar derivation + spawning |
 | `transform` | `scope_to_transform` — f64 scope to f32 Bevy `Transform` with corner-to-centroid offset |
 
 ## Asset registration
@@ -75,14 +75,58 @@ fn setup(
 Register GLTF scenes and materials before spawning so the grammar can resolve them:
 
 ```rust
-fn setup(mut registry: ResMut<ShapeRegistry>, asset_server: Res<AssetServer>) {
+fn setup(
+    mut registry: ResMut<ShapeRegistry>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    asset_server: Res<AssetServer>,
+) {
     registry.register_mesh("Window", asset_server.load("window.glb#Scene0"));
     registry.register_material("Brick", asset_server.load("brick_material.glb#Material0"));
     registry.default_material = Some(materials.add(StandardMaterial::default()));
+
+    // Stretch UVs across the face for materials whose texture should fit exactly
+    // once per face (signage, stained glass) instead of tiling in world space.
+    registry.register_stretch_material("Window");
 }
 ```
 
-Terminals whose `mesh_id` is not registered get a procedural mesh colored by a stable hash of the ID.
+Terminals whose `mesh_id` is not registered get a procedural mesh colored by a stable hash of the ID. Material fallback order is: registered handle → `default_material` → generated grey.
+
+## Event-driven spawning
+
+For decoupled call sites — e.g. a UI button that requests a building without holding the mesh/material asset registries — trigger [`SpawnShapeRequest`]:
+
+```rust
+use std::sync::Arc;
+
+fn on_button_click(mut commands: Commands, interp: Res<MyInterpreter>) {
+    commands.trigger(SpawnShapeRequest {
+        interpreter: Arc::new(interp.0.clone()),
+        root_scope: footprint(),
+        root_rule: "Lot".into(),
+    });
+}
+
+// Observe the result anywhere:
+fn track_spawns(mut spawned: On<SpawnShapeSpawned>) { /* spawned.event().0 = root Entity */ }
+fn track_errors(mut failed: On<SpawnShapeFailed>)   { /* failed.event().0 = error string */ }
+```
+
+The plugin's built-in observer performs the derivation and spawn, then triggers `SpawnShapeSpawned(root_entity)` on success or `SpawnShapeFailed(message)` on derivation failure.
+
+## Cargo features
+
+| Feature    | Default | Effect                                                                                              |
+|------------|---------|-----------------------------------------------------------------------------------------------------|
+| `egui`     | off     | Pulls in [`bevy_egui`](https://crates.io/crates/bevy_egui) for downstream inspector/editor UIs.     |
+| `mutation` | off     | Enables the `mutation` module: `MaterialMutationPlugin`, `TextureConfigStore`, and the `MutateMaterialsRequest` / `MaterialTextureMutated` event pair. Drives procedural-texture evolution via [`bevy_symbios_texture`](https://crates.io/crates/bevy_symbios_texture) and [`symbios-genetics`](https://crates.io/crates/symbios-genetics). |
+
+Enable from `Cargo.toml`:
+
+```toml
+[dependencies]
+bevy_symbios_shape = { version = "0.2", features = ["mutation"] }
+```
 
 ## Examples
 

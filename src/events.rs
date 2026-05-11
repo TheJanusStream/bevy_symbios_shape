@@ -1,15 +1,18 @@
 //! Event-driven spawning surface for `bevy_symbios_shape`.
 //!
 //! [`SpawnShapeRequest`] is the Bevy-native counterpart to
-//! [`SpawnShapeExt::spawn_shape`][crate::spawner::SpawnShapeExt::spawn_shape].
-//! Triggering one queues a derivation that the crate's built-in observer
-//! handles, then emits [`SpawnShapeSpawned`] (success) or [`SpawnShapeFailed`]
-//! (parse / derivation error). Use this when you want decoupling between the
-//! caller and the spawning logic — e.g. UI code that issues requests without
-//! holding all the asset registries.
+//! [`SpawnShapeExt::spawn_shape`]. Triggering one queues a derivation that
+//! the crate's built-in observer handles, then emits [`SpawnShapeSpawned`]
+//! (success) or [`SpawnShapeFailed`] (parse / derivation error). Use this
+//! when you want decoupling between the caller and the spawning logic —
+//! e.g. UI code that issues requests without holding all the asset
+//! registries.
 //!
-//! The imperative [`SpawnShapeExt`][crate::spawner::SpawnShapeExt] API is
-//! still available for one-shot use cases.
+//! The imperative [`SpawnShapeExt`] API is still available for one-shot
+//! use cases.
+//!
+//! [`SpawnShapeExt`]: crate::spawner::SpawnShapeExt
+//! [`SpawnShapeExt::spawn_shape`]: crate::spawner::SpawnShapeExt::spawn_shape
 
 use std::sync::Arc;
 

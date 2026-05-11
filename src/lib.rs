@@ -46,10 +46,26 @@
 //!
 //! | Module | Purpose |
 //! |---|---|
-//! | [`transform`] | `scope_to_transform` — Sim-to-Real coordinate translation |
+//! | [`cache`] | [`ShapeMeshCache`] — cross-spawn procedural mesh cache with hit/miss counters |
+//! | [`events`] | [`SpawnShapeRequest`] / [`SpawnShapeSpawned`] / [`SpawnShapeFailed`] event surface |
+//! | [`mass`] | [`TerminalMass`] component carrying upstream `MassProperties` |
 //! | [`mesh`] | `build_profiled_mesh` / `build_tapered_cuboid` — procedural mesh generation |
-//! | [`registry`] | [`ShapeRegistry`] — asset routing table |
+//! | `mutation` | `mutation` feature only — texture-config evolution plumbing |
+//! | [`query`] | [`LastDerivedModel`] resource exposing the most recent `ShapeModel` for spatial queries |
+//! | [`registry`] | [`ShapeRegistry`] — asset routing table (mesh + material IDs → handles) |
+//! | [`snap`] | [`SnapPlanes`] resource exposing `RegSnap("…")` recordings |
 //! | [`spawner`] | [`SpawnShapeExt`] — `Commands` extension trait |
+//! | [`transform`] | [`scope_to_transform`] — `Scope` → Bevy `Transform` with f64→f32 + corner-to-centroid offset |
+//!
+//! ## Cargo features
+//!
+//! - `egui` (off by default) — pulls in [`bevy_egui`](https://crates.io/crates/bevy_egui).
+//!   Reserved for inspection/editor UIs built on top of the crate; the core
+//!   pipeline does not depend on it.
+//! - `mutation` (off by default) — enables the `mutation` module, which
+//!   wires [`bevy_symbios_texture`](https://crates.io/crates/bevy_symbios_texture)
+//!   procedural texture configs into a Bevy observer pipeline so shape-grammar
+//!   materials can be evolved via `symbios_genetics::Genotype`.
 
 pub mod cache;
 pub mod events;
@@ -102,7 +118,7 @@ pub mod prelude {
     };
 }
 
-/// Bevy plugin that registers [`ShapeRegistry`] as a default resource.
+/// Bevy plugin that wires the crate's resources and observer into an [`App`].
 ///
 /// Add this plugin to your [`App`] alongside [`DefaultPlugins`]:
 ///
@@ -112,8 +128,19 @@ pub mod prelude {
 ///     // ...
 /// ```
 ///
-/// After the plugin is added, [`ShapeRegistry`] is available as a [`Resource`].
-/// Populate it in a startup system before calling [`SpawnShapeExt::spawn_shape`].
+/// The plugin installs the following [`Resource`]s (each in their `Default`
+/// state) and observer:
+///
+/// - [`ShapeRegistry`] — asset routing table; populate it before any
+///   `spawn_shape` call so terminals can resolve registered scenes/materials.
+/// - [`SnapPlanes`] — overwritten by every `spawn_shape` call with the
+///   `RegSnap("…")` planes recorded during derivation.
+/// - [`LastDerivedModel`] — overwritten by every `spawn_shape` call with the
+///   full upstream [`ShapeModel`][symbios_shape::ShapeModel] for spatial
+///   queries.
+/// - [`ShapeMeshCache`] — cross-spawn procedural mesh handle cache.
+/// - An observer for [`SpawnShapeRequest`] that performs the derivation +
+///   spawn and triggers [`SpawnShapeSpawned`] / [`SpawnShapeFailed`].
 ///
 /// [`App`]: bevy::prelude::App
 /// [`DefaultPlugins`]: bevy::prelude::DefaultPlugins
