@@ -131,38 +131,12 @@ impl TextureConfigStore {
 
 /// Dispatch a single mutation pass over a `TextureConfig`.
 ///
-/// `bevy_symbios_texture` implements [`Genotype`] on each individual config
-/// (`BarkConfig`, `BrickConfig`, …) but not on the `TextureConfig` enum
-/// itself, so the enum is matched here and the mutation forwarded to the
-/// inner config.  `TextureConfig::None` is a no-op — it carries no
-/// mutable parameters.
+/// `bevy_symbios_texture` implements [`Genotype`] on the `TextureConfig`
+/// enum itself (delegating to the wrapped config; `TextureConfig::None` is
+/// a no-op), so this forwards directly and automatically covers every
+/// generator variant, including ones added in future releases.
 pub fn mutate_texture_config<R: rand::Rng>(cfg: &mut TextureConfig, rng: &mut R, strength: f32) {
-    match cfg {
-        TextureConfig::None => {}
-        TextureConfig::Leaf(c) => c.mutate(rng, strength),
-        TextureConfig::Twig(c) => c.mutate(rng, strength),
-        TextureConfig::Bark(c) => c.mutate(rng, strength),
-        TextureConfig::Window(c) => c.mutate(rng, strength),
-        TextureConfig::StainedGlass(c) => c.mutate(rng, strength),
-        TextureConfig::IronGrille(c) => c.mutate(rng, strength),
-        TextureConfig::Ground(c) => c.mutate(rng, strength),
-        TextureConfig::Rock(c) => c.mutate(rng, strength),
-        TextureConfig::Brick(c) => c.mutate(rng, strength),
-        TextureConfig::Plank(c) => c.mutate(rng, strength),
-        TextureConfig::Shingle(c) => c.mutate(rng, strength),
-        TextureConfig::Stucco(c) => c.mutate(rng, strength),
-        TextureConfig::Concrete(c) => c.mutate(rng, strength),
-        TextureConfig::Metal(c) => c.mutate(rng, strength),
-        TextureConfig::Pavers(c) => c.mutate(rng, strength),
-        TextureConfig::Ashlar(c) => c.mutate(rng, strength),
-        TextureConfig::Cobblestone(c) => c.mutate(rng, strength),
-        TextureConfig::Thatch(c) => c.mutate(rng, strength),
-        TextureConfig::Marble(c) => c.mutate(rng, strength),
-        TextureConfig::Corrugated(c) => c.mutate(rng, strength),
-        TextureConfig::Asphalt(c) => c.mutate(rng, strength),
-        TextureConfig::Wainscoting(c) => c.mutate(rng, strength),
-        TextureConfig::Encaustic(c) => c.mutate(rng, strength),
-    }
+    cfg.mutate(rng, strength);
 }
 
 /// Event triggered to drive one round of texture-config mutation.

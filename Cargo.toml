@@ -32,7 +32,7 @@ serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
 bevy_panorbit_camera = { version = "0.34", features = ["bevy_egui"] }
-bevy_symbios_texture = "0.4"
+bevy_symbios_texture = "0.7"
 glam = "0.30.10"
 symbios-genetics = "0.2"
 rand = "0.9"
