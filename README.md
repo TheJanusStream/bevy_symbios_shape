@@ -125,7 +125,7 @@ Enable from `Cargo.toml`:
 
 ```toml
 [dependencies]
-bevy_symbios_shape = { version = "0.3", features = ["mutation"] }
+bevy_symbios_shape = { version = "0.4", features = ["mutation"] }
 ```
 
 ## Examples
