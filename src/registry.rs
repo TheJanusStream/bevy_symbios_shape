@@ -26,13 +26,34 @@ use bevy::prelude::{Handle, Resource, Scene, StandardMaterial};
 ///
 /// [`BevySymbiosShapePlugin`]: crate::BevySymbiosShapePlugin
 /// [`SpawnShapeExt::spawn_shape`]: crate::spawner::SpawnShapeExt::spawn_shape
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct ShapeRegistry {
     meshes: HashMap<String, Handle<Scene>>,
     materials: HashMap<String, Handle<StandardMaterial>>,
     pub default_material: Option<Handle<StandardMaterial>>,
     stretch_uv_materials: HashSet<String>,
     stretch_uv_meshes: HashSet<String>,
+    round_materials: HashSet<String>,
+    round_meshes: HashSet<String>,
+    round_segments: u32,
+}
+
+/// Default radial tessellation for round cross-sections.
+pub const DEFAULT_ROUND_SEGMENTS: u32 = 24;
+
+impl Default for ShapeRegistry {
+    fn default() -> Self {
+        Self {
+            meshes: HashMap::default(),
+            materials: HashMap::default(),
+            default_material: None,
+            stretch_uv_materials: HashSet::default(),
+            stretch_uv_meshes: HashSet::default(),
+            round_materials: HashSet::default(),
+            round_meshes: HashSet::default(),
+            round_segments: DEFAULT_ROUND_SEGMENTS,
+        }
+    }
 }
 
 impl ShapeRegistry {
@@ -86,6 +107,54 @@ impl ShapeRegistry {
             || mat_id.is_some_and(|m| self.stretch_uv_materials.contains(m))
     }
 
+    /// Flags a mesh ID so terminals emitting it render with a **round**
+    /// cross-section — an elliptical prism inscribed in the scope's
+    /// footprint instead of a box. `Rectangle` profiles become cylinders and
+    /// `Taper(t)` profiles become frusta (a cone at `t = 1`), which is how
+    /// columns, silos, chimneys, tanks, and spires are built without leaving
+    /// the OBB-pure grammar: the scope stays a box, only its rendering is
+    /// round.
+    ///
+    /// ```ignore
+    /// // Grammar:  Column --> Extrude(0.4) Taper(0.12) Mat("Marble") I("Column")
+    /// registry.register_round_mesh("Column");
+    /// ```
+    pub fn register_round_mesh(&mut self, id: impl Into<String>) {
+        self.round_meshes.insert(id.into());
+    }
+
+    /// Material-keyed twin of [`register_round_mesh`] — every terminal
+    /// wearing this material renders round.
+    ///
+    /// [`register_round_mesh`]: ShapeRegistry::register_round_mesh
+    pub fn register_round_material(&mut self, id: impl Into<String>) {
+        self.round_materials.insert(id.into());
+    }
+
+    /// Radial tessellation used for round cross-sections (default
+    /// [`DEFAULT_ROUND_SEGMENTS`]). Clamped to `[3, 256]`.
+    ///
+    /// This value participates in the mesh-cache key, so changing it
+    /// re-bakes affected meshes rather than serving stale tessellation.
+    pub fn set_round_segments(&mut self, segments: u32) {
+        self.round_segments = segments.clamp(3, 256);
+    }
+
+    /// The configured radial tessellation.
+    pub fn round_segments(&self) -> u32 {
+        self.round_segments
+    }
+
+    /// Segment count to build this `(mesh_id, material_id)` terminal with:
+    /// the configured tessellation when either ID is registered round, else
+    /// `0` for the default box geometry. Consulted by
+    /// [`SpawnShapeExt::spawn_shape`][crate::spawner::SpawnShapeExt::spawn_shape].
+    pub fn round_segments_for(&self, mesh_id: &str, mat_id: Option<&str>) -> u32 {
+        let round = self.round_meshes.contains(mesh_id)
+            || mat_id.is_some_and(|m| self.round_materials.contains(m));
+        if round { self.round_segments } else { 0 }
+    }
+
     /// Returns the scene handle for `id`, if registered.
     pub fn get_mesh(&self, id: &str) -> Option<&Handle<Scene>> {
         self.meshes.get(id)
@@ -127,6 +196,35 @@ mod tests {
 
         assert!(registry.get_mesh("Window").is_some());
         assert!(registry.get_mesh("Door").is_none());
+    }
+
+    #[test]
+    fn round_opt_in_by_mesh_or_material() {
+        let mut registry = ShapeRegistry::new();
+        assert_eq!(registry.round_segments_for("Column", None), 0);
+
+        registry.register_round_mesh("Column");
+        registry.register_round_material("Pipe");
+        assert_eq!(
+            registry.round_segments_for("Column", None),
+            DEFAULT_ROUND_SEGMENTS
+        );
+        assert_eq!(
+            registry.round_segments_for("Anything", Some("Pipe")),
+            DEFAULT_ROUND_SEGMENTS
+        );
+        assert_eq!(registry.round_segments_for("Wall", Some("Brick")), 0);
+    }
+
+    #[test]
+    fn round_segments_are_clamped() {
+        let mut registry = ShapeRegistry::new();
+        registry.register_round_mesh("Silo");
+        registry.set_round_segments(1);
+        assert_eq!(registry.round_segments(), 3, "clamped up to the minimum");
+        registry.set_round_segments(9999);
+        assert_eq!(registry.round_segments(), 256, "clamped to the ceiling");
+        assert_eq!(registry.round_segments_for("Silo", None), 256);
     }
 
     #[test]

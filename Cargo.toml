@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_shape"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for Symbios Shape."
@@ -23,7 +23,7 @@ mutation = ["dep:bevy_symbios_texture", "dep:symbios-genetics", "dep:rand"]
 
 [dependencies]
 bevy = "0.18"
-symbios-shape = "0.2"
+symbios-shape = "0.3"
 bevy_egui = { version = "0.39", optional = true }
 bevy_symbios_texture = { version = "0.9", optional = true }
 symbios-genetics = { version = "0.2", optional = true }

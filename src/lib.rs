@@ -46,16 +46,35 @@
 //!
 //! | Module | Purpose |
 //! |---|---|
-//! | [`cache`] | [`ShapeMeshCache`] — cross-spawn procedural mesh cache with hit/miss counters |
+//! | [`cache`] | [`ShapeMeshCache`] — bounded cross-spawn mesh cache (LRU, hit/miss/eviction counters) |
 //! | [`events`] | [`SpawnShapeRequest`] / [`SpawnShapeSpawned`] / [`SpawnShapeFailed`] event surface |
+//! | [`label`] | [`TerminalLabel`] component carrying the grammar's `Label("…")` occlusion class |
 //! | [`mass`] | [`TerminalMass`] component carrying upstream `MassProperties` |
-//! | [`mesh`] | `build_profiled_mesh` / `build_tapered_cuboid` — procedural mesh generation |
+//! | [`mesh`] | `build_profiled_mesh` / `build_profiled_mesh_with` / `build_tapered_cuboid` — meshing, including round cross-sections |
 //! | `mutation` | `mutation` feature only — texture-config evolution plumbing |
 //! | [`query`] | [`LastDerivedModel`] resource exposing the most recent `ShapeModel` for spatial queries |
 //! | [`registry`] | [`ShapeRegistry`] — asset routing table (mesh + material IDs → handles) |
 //! | [`snap`] | [`SnapPlanes`] resource exposing `RegSnap("…")` recordings |
 //! | [`spawner`] | [`SpawnShapeExt`] — `Commands` extension trait |
 //! | [`transform`] | [`scope_to_transform`] — `Scope` → Bevy `Transform` with f64→f32 + corner-to-centroid offset |
+//!
+//! ## Round cross-sections
+//!
+//! Grammar scopes are always axis-aligned boxes, but a terminal's rendering
+//! need not be. Opting an asset ID into round rendering makes the mesher
+//! inscribe an elliptical prism in the scope — a cylinder for `Rectangle`
+//! profiles, a frustum for `Taper(t)`, a cone at `Taper(1.0)` — which is how
+//! columns, silos, chimneys, and spires are built without giving up the
+//! OBB-pure derivation:
+//!
+//! ```ignore
+//! // Grammar:  Column --> Extrude(0.6) Taper(0.14) Mat("Marble") I("Column")
+//! registry.register_round_mesh("Column");
+//! registry.set_round_segments(32);      // default 24
+//! ```
+//!
+//! Splits, occlusion queries, and mass properties still see the box; only
+//! the baked mesh changes. See [`registry::ShapeRegistry::register_round_mesh`].
 //!
 //! ## Cargo features
 //!
@@ -69,6 +88,7 @@
 
 pub mod cache;
 pub mod events;
+pub mod label;
 pub mod mass;
 pub mod mesh;
 #[cfg(feature = "mutation")]
@@ -83,6 +103,7 @@ pub use cache::ShapeMeshCache;
 pub use events::{
     SpawnShapeFailed, SpawnShapeRequest, SpawnShapeSpawned, SpawnShapeSystems, handle_spawn_request,
 };
+pub use label::TerminalLabel;
 pub use mass::TerminalMass;
 #[cfg(feature = "mutation")]
 pub use mutation::{
@@ -104,6 +125,7 @@ pub mod prelude {
     pub use crate::events::{
         SpawnShapeFailed, SpawnShapeRequest, SpawnShapeSpawned, SpawnShapeSystems,
     };
+    pub use crate::label::TerminalLabel;
     pub use crate::mass::TerminalMass;
     pub use crate::query::LastDerivedModel;
     pub use crate::registry::ShapeRegistry;

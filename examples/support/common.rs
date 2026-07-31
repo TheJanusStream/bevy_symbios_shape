@@ -14,8 +14,9 @@ use rand::{SeedableRng, rngs::StdRng};
 use symbios_genetics::Genotype;
 use symbios_shape::{
     Axis, Interpreter, Quat as DQuat, Scope, ShapeOp, SplitSize, Vec3 as DVec3,
+    expr::Expr,
     genetics::ShapeGenotype,
-    ops::{CompTarget, FaceSelector, OffsetSelector},
+    ops::{CompTarget, FaceSelector, OffsetSelector, SplitEntry},
 };
 
 // ── Components ────────────────────────────────────────────────────────────────
@@ -98,6 +99,7 @@ pub fn apply_textures(
 }
 
 /// Derives the initial building from [`InterpreterFactory`] and stores the genotype.
+#[allow(clippy::too_many_arguments)] // Bevy systems take their params individually.
 pub fn spawn_building(
     mut commands: Commands,
     factory: Res<InterpreterFactory>,
@@ -134,6 +136,7 @@ pub fn spawn_building(
 }
 
 /// Despawns the current building, mutates the grammar genotype, and re-derives
+#[allow(clippy::too_many_arguments)] // Bevy systems take their params individually.
 pub fn mutate_on_click(
     mouse_input: Res<ButtonInput<MouseButton>>,
     mut commands: Commands,
@@ -190,20 +193,24 @@ pub fn mutate_on_click(
 
 // ── Grammar utilities ─────────────────────────────────────────────────────────
 
-/// Sums the `Absolute` slot sizes in the first variant of `rule`.
+/// Sums the literal `Absolute` slot sizes in the first variant of `rule`.
+/// Expression-valued sizes (0.3) count as zero — they cannot be summed
+/// without an evaluation context. Rhythm-group slots are skipped: groups
+/// tile to fit and never overflow a dimension.
 pub fn sum_absolute_splits(genotype: &ShapeGenotype, rule: &str) -> f64 {
     genotype
         .rules
         .get(rule)
-        .and_then(|vs| vs.first())
+        .and_then(|def| def.variants.first())
         .and_then(|v| {
             v.ops.iter().find_map(|op| {
-                if let ShapeOp::Split { slots, .. } = op {
-                    let s: f64 = slots
+                if let ShapeOp::Split { entries, .. } = op {
+                    let s: f64 = entries
                         .iter()
-                        .map(|sl| match sl.size {
-                            SplitSize::Absolute(v) => v,
-                            _ => 0.0,
+                        .filter_map(SplitEntry::as_slot)
+                        .filter_map(|sl| match &sl.size {
+                            SplitSize::Absolute(e) => e.as_lit(),
+                            _ => None,
                         })
                         .sum();
                     (s > 0.0).then_some(s)
@@ -245,11 +252,13 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
         let variants_count = genotype
             .rules
             .get(&rule_name)
-            .map(|vs| vs.len())
+            .map(|def| def.variants.len())
             .unwrap_or(0);
 
         for v_idx in 0..variants_count {
-            let ops = genotype.rules.get(&rule_name).unwrap()[v_idx].ops.clone();
+            let ops = genotype.rules.get(&rule_name).unwrap().variants[v_idx]
+                .ops
+                .clone();
 
             let mut sx = avail_x;
             let mut sy = avail_y;
@@ -257,12 +266,19 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
 
             for (i, op) in ops.iter().enumerate() {
                 match op {
-                    ShapeOp::Extrude(h) => sy = *h,
+                    // Literal-aware only: expression arguments (0.3) leave
+                    // the tracked dimension unchanged — runtime guards own
+                    // adaptive sizing now.
+                    ShapeOp::Extrude(h) => {
+                        if let Some(v) = h.as_lit() {
+                            sy = v;
+                        }
+                    }
 
                     ShapeOp::Scale(v) => {
-                        sx *= v.x;
-                        sy *= v.y;
-                        sz *= v.z;
+                        sx *= v[0].as_lit().unwrap_or(1.0);
+                        sy *= v[1].as_lit().unwrap_or(1.0);
+                        sz *= v[2].as_lit().unwrap_or(1.0);
                     }
 
                     ShapeOp::Split { axis, .. } => {
@@ -272,69 +288,71 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
                             Axis::Z => sz,
                         };
 
-                        // We need mutable access to the specific variant's ops
-                        let mut slots = if let ShapeOp::Split { slots, .. } = &ops[i] {
-                            slots.clone()
+                        // Literal single slots only: rhythm groups tile to
+                        // fit (never overflow), expression sizes re-validate
+                        // at derivation.
+                        let mut entries = if let ShapeOp::Split { entries, .. } = &ops[i] {
+                            entries.clone()
                         } else {
                             continue;
                         };
 
-                        let mut abs_sum: f64 = slots
-                            .iter()
-                            .map(|s| match s.size {
-                                SplitSize::Absolute(v) => v,
-                                _ => 0.0,
-                            })
-                            .sum();
+                        let lit_abs_sum = |entries: &[SplitEntry]| -> f64 {
+                            entries
+                                .iter()
+                                .filter_map(SplitEntry::as_slot)
+                                .filter_map(|s| match &s.size {
+                                    SplitSize::Absolute(e) => e.as_lit(),
+                                    _ => None,
+                                })
+                                .sum()
+                        };
+                        let mut abs_sum = lit_abs_sum(&entries);
 
                         if abs_sum > dim {
                             let scale = dim / abs_sum * 0.95;
-                            for slot in slots.iter_mut() {
-                                if let SplitSize::Absolute(ref mut v) = slot.size {
-                                    *v = (*v * scale).max(0.01);
+                            for entry in entries.iter_mut() {
+                                if let SplitEntry::Slot(slot) = entry
+                                    && let SplitSize::Absolute(e) = &mut slot.size
+                                    && let Some(v) = e.as_lit()
+                                {
+                                    *e = Expr::lit((v * scale).max(0.01));
                                 }
                             }
                             // Write changes back to genotype
-                            if let Some(variants) = genotype.rules.get_mut(&rule_name) {
-                                if let ShapeOp::Split {
-                                    slots: ref mut v_slots,
+                            if let Some(def) = genotype.rules.get_mut(&rule_name)
+                                && let ShapeOp::Split {
+                                    entries: ref mut v_entries,
                                     ..
-                                } = variants[v_idx].ops[i]
-                                {
-                                    *v_slots = slots.clone();
-                                }
+                                } = def.variants[v_idx].ops[i]
+                            {
+                                *v_entries = entries.clone();
                             }
-
-                            // Recompute abs_sum for pushing children
-                            abs_sum = slots
-                                .iter()
-                                .map(|s| match s.size {
-                                    SplitSize::Absolute(v) => v,
-                                    _ => 0.0,
-                                })
-                                .sum();
+                            abs_sum = lit_abs_sum(&entries);
                         }
 
-                        let float_weight: f64 = slots
+                        let float_weight: f64 = entries
                             .iter()
-                            .map(|s| match s.size {
-                                SplitSize::Floating(v) => v,
-                                _ => 0.0,
+                            .filter_map(SplitEntry::as_slot)
+                            .filter_map(|s| match &s.size {
+                                SplitSize::Floating(e) => e.as_lit(),
+                                _ => None,
                             })
                             .sum();
                         let float_space = (dim - abs_sum).max(0.0);
 
-                        for slot in &slots {
-                            let child_dim = match slot.size {
-                                SplitSize::Absolute(v) => v,
-                                SplitSize::Floating(v) => {
+                        for slot in entries.iter().filter_map(SplitEntry::as_slot) {
+                            let child_dim = match &slot.size {
+                                SplitSize::Absolute(e) => e.as_lit().unwrap_or(0.0),
+                                SplitSize::Floating(e) => {
+                                    let v = e.as_lit().unwrap_or(0.0);
                                     if float_weight > 0.0 {
                                         v / float_weight * float_space
                                     } else {
                                         0.0
                                     }
                                 }
-                                SplitSize::Relative(v) => v * dim,
+                                SplitSize::Relative(e) => e.as_lit().unwrap_or(0.0) * dim,
                             };
                             if child_dim <= 0.0 {
                                 continue;
@@ -344,7 +362,7 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
                                 Axis::Y => (sx, child_dim, sz),
                                 Axis::Z => (sx, sy, child_dim),
                             };
-                            queue.push_back((slot.rule.clone(), cx, cy, cz));
+                            queue.push_back((slot.rule.name.clone(), cx, cy, cz));
                         }
                     }
 
@@ -356,7 +374,7 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
                                 FaceSelector::Top | FaceSelector::Bottom => (sx, sz),
                                 FaceSelector::Side | FaceSelector::All => (sx.min(sz), sy),
                             };
-                            queue.push_back((case.rule.clone(), fx, fy, 0.0));
+                            queue.push_back((case.rule.name.clone(), fx, fy, 0.0));
                         }
                     }
 
@@ -365,28 +383,32 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
                         tile_sizes,
                         rule,
                     } => {
-                        for &tile_size in tile_sizes {
+                        for tile_size in tile_sizes {
+                            let tile = tile_size.as_lit().unwrap_or(0.0);
+                            if tile <= 0.0 {
+                                continue;
+                            }
                             let (rx, ry, rz) = match axis {
-                                Axis::X => (tile_size, sy, sz),
-                                Axis::Y => (sx, tile_size, sz),
-                                Axis::Z => (sx, sy, tile_size),
+                                Axis::X => (tile, sy, sz),
+                                Axis::Y => (sx, tile, sz),
+                                Axis::Z => (sx, sy, tile),
                             };
-                            queue.push_back((rule.clone(), rx, ry, rz));
+                            queue.push_back((rule.name.clone(), rx, ry, rz));
                         }
                     }
 
-                    ShapeOp::Rule(name) => {
-                        queue.push_back((name.clone(), sx, sy, sz));
+                    ShapeOp::Rule(call) => {
+                        queue.push_back((call.name.clone(), sx, sy, sz));
                     }
 
                     ShapeOp::Roof { cases, .. } => {
                         for case in cases {
-                            queue.push_back((case.rule.clone(), sx, sy, sz));
+                            queue.push_back((case.rule.name.clone(), sx, sy, sz));
                         }
                     }
 
                     ShapeOp::Offset { distance, cases } => {
-                        let inset = -*distance;
+                        let inset = -distance.as_lit().unwrap_or(0.0);
                         let mut inner_x = sx;
                         let mut inner_y = sy;
                         if inset > 0.0 {
@@ -396,9 +418,9 @@ pub fn propagate_normalize(genotype: &mut ShapeGenotype, lot: DVec3, root_rule: 
 
                         for case in cases {
                             if case.selector == OffsetSelector::Inside {
-                                queue.push_back((case.rule.clone(), inner_x, inner_y, sz));
+                                queue.push_back((case.rule.name.clone(), inner_x, inner_y, sz));
                             } else {
-                                queue.push_back((case.rule.clone(), sx, sy, sz));
+                                queue.push_back((case.rule.name.clone(), sx, sy, sz));
                             }
                         }
                     }

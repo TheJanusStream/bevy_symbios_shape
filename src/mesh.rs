@@ -224,6 +224,48 @@ fn face_normal(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Vec3 {
 ///
 /// [`Terminal`]: symbios_shape::Terminal
 pub fn build_profiled_mesh(profile: &FaceProfile, size: Vec3, stretch_uvs: bool) -> Mesh {
+    build_profiled_mesh_with(profile, size, stretch_uvs, 0)
+}
+
+/// [`build_profiled_mesh`] with an explicit cross-section mode.
+///
+/// `round_segments` selects how the *volume* profiles (`Rectangle` and
+/// `Taper`) are realised:
+///
+/// - `0` — the default — emits the box / tapered-cuboid geometry.
+/// - `>= 3` — emits an **elliptical prism** with that many radial segments,
+///   inscribed in the scope's footprint: a cylinder for `Rectangle`, a
+///   frustum for `Taper(t)`, and a cone at `Taper(1.0)`. A square footprint
+///   gives a circular section; a rectangular one gives an ellipse.
+///
+/// Flat profiles (`Triangle`, `Trapezoid`, `Polygon` — roof panels and
+/// stamped shapes) have no cross-section to round and ignore the parameter.
+///
+/// Roundness is a *rendering* choice, opted into per asset ID via
+/// [`ShapeRegistry::register_round_mesh`] / [`register_round_material`]:
+/// the grammar's scopes stay axis-aligned boxes, so splits, occlusion, and
+/// mass properties are unaffected.
+///
+/// [`ShapeRegistry::register_round_mesh`]: crate::registry::ShapeRegistry::register_round_mesh
+/// [`register_round_material`]: crate::registry::ShapeRegistry::register_round_material
+pub fn build_profiled_mesh_with(
+    profile: &FaceProfile,
+    size: Vec3,
+    stretch_uvs: bool,
+    round_segments: u32,
+) -> Mesh {
+    if round_segments >= 3 {
+        match profile {
+            FaceProfile::Rectangle => {
+                return build_round_prism(0.0, size, stretch_uvs, round_segments);
+            }
+            FaceProfile::Taper(t) => {
+                return build_round_prism(*t as f32, size, stretch_uvs, round_segments);
+            }
+            // Flat profiles have no cross-section to round.
+            _ => {}
+        }
+    }
     match profile {
         FaceProfile::Rectangle => build_tapered_cuboid(0.0, size, stretch_uvs),
         FaceProfile::Taper(t) => build_tapered_cuboid(*t as f32, size, stretch_uvs),
@@ -236,6 +278,159 @@ pub fn build_profiled_mesh(profile: &FaceProfile, size: Vec3, stretch_uvs: bool)
         } => build_trapezoid_face(*top_width as f32, *offset_x as f32, size, stretch_uvs),
         FaceProfile::Polygon(pts) => build_polygon_face(pts, size, stretch_uvs),
     }
+}
+
+/// Builds an elliptical prism (cylinder / frustum / cone) inscribed in the
+/// scope's box, in unit-mesh space `[-0.5, 0.5]`.
+///
+/// `taper` ∈ `[0, 1]` shrinks the top ring toward the axis: `0.0` is a
+/// straight cylinder, `1.0` collapses it to an apex (a cone). `segments` is
+/// the radial tessellation, clamped to `[3, 256]`.
+///
+/// ## UV layout
+///
+/// Matching the cuboid convention, one UV unit is one world unit unless
+/// `stretch_uvs` is set:
+/// - Side: `U` runs around the circumference (arc length in metres, using
+///   Ramanujan's ellipse-perimeter approximation), `V` runs `0` at the top
+///   to `size.y` at the bottom.
+/// - Caps: planar `(x, z)` in metres, centred on the axis.
+///
+/// The seam vertex is duplicated so `U` can reach the full perimeter
+/// without wrapping to zero mid-triangle.
+fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -> Mesh {
+    use std::f32::consts::TAU;
+
+    let taper = taper.clamp(0.0, 1.0);
+    let segments = segments.clamp(3, 256);
+    let top_scale = 1.0 - taper;
+    let apex = top_scale <= 1e-6;
+
+    // Radii in unit space; world extents arrive via Transform::scale.
+    let r = 0.5_f32;
+    let (rx_world, rz_world) = (size.x.abs() * 0.5, size.z.abs() * 0.5);
+
+    // Ramanujan's approximation of an ellipse perimeter — the U span that
+    // keeps texel density matching flat walls.
+    let perimeter = {
+        let (a, b) = (rx_world, rz_world);
+        if a <= 0.0 && b <= 0.0 {
+            0.0
+        } else {
+            let h = ((a - b) * (a - b)) / ((a + b) * (a + b)).max(1e-12);
+            std::f32::consts::PI * (a + b) * (1.0 + (3.0 * h) / (10.0 + (4.0 - 3.0 * h).sqrt()))
+        }
+    };
+    let (u_span, v_span) = if stretch_uvs {
+        (1.0, 1.0)
+    } else {
+        (perimeter, size.y.abs())
+    };
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    // ── Side wall ────────────────────────────────────────────────────────
+    // Slope of the silhouette in unit space, used to tilt the normals up.
+    let slope_y = r * taper; // horizontal run from bottom ring to top ring
+    let side_base = 0;
+    for i in 0..=segments {
+        let f = i as f32 / segments as f32;
+        let ang = f * TAU;
+        let (sin_a, cos_a) = ang.sin_cos();
+
+        let bx = r * cos_a;
+        let bz = r * sin_a;
+        let tx = bx * top_scale;
+        let tz = bz * top_scale;
+
+        // Outward normal: perpendicular to the circumferential tangent and
+        // to the slope direction. For a cone this tilts upward by the taper.
+        let n = Vec3::new(cos_a, slope_y, sin_a).normalize_or_zero();
+        let n = if n.length_squared() < 1e-12 {
+            Vec3::new(cos_a, 0.0, sin_a)
+        } else {
+            n
+        };
+        // Circumferential tangent (direction of increasing U).
+        let t = Vec3::new(-sin_a, 0.0, cos_a);
+
+        // Bottom then top, so quads index in pairs.
+        positions.push([bx, -0.5, bz]);
+        normals.push(n.into());
+        uvs.push([f * u_span, v_span]);
+        tangents.push([t.x, t.y, t.z, 1.0]);
+
+        positions.push([tx, 0.5, tz]);
+        normals.push(n.into());
+        uvs.push([f * u_span, 0.0]);
+        tangents.push([t.x, t.y, t.z, 1.0]);
+    }
+    for i in 0..segments {
+        let b0 = side_base + i * 2;
+        let t0 = b0 + 1;
+        let b1 = b0 + 2;
+        let t1 = b0 + 3;
+        if apex {
+            // Degenerate top ring — one triangle per segment.
+            indices.extend_from_slice(&[b0, b1, t0]);
+        } else {
+            indices.extend_from_slice(&[b0, b1, t1, b0, t1, t0]);
+        }
+    }
+
+    // ── Caps ─────────────────────────────────────────────────────────────
+    let mut push_cap = |y: f32, scale: f32, up: bool| {
+        if scale <= 1e-6 {
+            return;
+        }
+        let base = positions.len() as u32;
+        let n = if up { 1.0_f32 } else { -1.0 };
+        // Centre vertex, then the ring.
+        positions.push([0.0, y, 0.0]);
+        normals.push([0.0, n, 0.0]);
+        uvs.push([0.0, 0.0]);
+        tangents.push([1.0, 0.0, 0.0, 1.0]);
+        for i in 0..=segments {
+            let ang = (i as f32 / segments as f32) * TAU;
+            let (sin_a, cos_a) = ang.sin_cos();
+            let (x, z) = (r * cos_a * scale, r * sin_a * scale);
+            positions.push([x, y, z]);
+            normals.push([0.0, n, 0.0]);
+            uvs.push(if stretch_uvs {
+                [0.5 + cos_a * 0.5 * scale, 0.5 + sin_a * 0.5 * scale]
+            } else {
+                [cos_a * rx_world * scale, sin_a * rz_world * scale]
+            });
+            tangents.push([1.0, 0.0, 0.0, 1.0]);
+        }
+        for i in 0..segments {
+            let a = base + 1 + i;
+            let b = base + 2 + i;
+            // Wind so the face points along its normal.
+            if up {
+                indices.extend_from_slice(&[base, a, b]);
+            } else {
+                indices.extend_from_slice(&[base, b, a]);
+            }
+        }
+    };
+    push_cap(-0.5, 1.0, false);
+    push_cap(0.5, top_scale, true);
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// Builds a flat triangular face for a scope lying in the XY plane (`size.z ≈ 0`).
@@ -529,6 +724,157 @@ fn point_in_tri(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Round cross-sections (0.6) ───────────────────────────────────────
+
+    fn positions_of(mesh: &Mesh) -> Vec<[f32; 3]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
+            VertexAttributeValues::Float32x3(v) => v.clone(),
+            _ => panic!("expected Float32x3 positions"),
+        }
+    }
+
+    fn uvs_of(mesh: &Mesh) -> Vec<[f32; 2]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
+            VertexAttributeValues::Float32x2(v) => v.clone(),
+            _ => panic!("expected Float32x2 uvs"),
+        }
+    }
+
+    #[test]
+    fn round_prism_fits_the_unit_footprint() {
+        let mesh = build_round_prism(0.0, Vec3::new(2.0, 5.0, 2.0), false, 24);
+        for p in positions_of(&mesh) {
+            // Inscribed in the unit box, and the ring is a true circle in
+            // unit space (the transform's scale makes it an ellipse).
+            assert!(p[0].abs() <= 0.5 + 1e-5 && p[2].abs() <= 0.5 + 1e-5);
+            assert!(p[1].abs() <= 0.5 + 1e-5);
+            let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+            assert!(r <= 0.5 + 1e-5, "vertex outside the inscribed circle: {r}");
+        }
+    }
+
+    #[test]
+    fn round_prism_segment_count_drives_tessellation() {
+        let coarse = positions_of(&build_round_prism(0.0, Vec3::ONE, false, 8));
+        let fine = positions_of(&build_round_prism(0.0, Vec3::ONE, false, 64));
+        assert!(
+            fine.len() > coarse.len() * 4,
+            "more segments must mean more vertices ({} vs {})",
+            fine.len(),
+            coarse.len()
+        );
+        // Side ring is (segments + 1) seam-duplicated pairs, plus two caps
+        // of (1 centre + segments + 1 ring) each.
+        let seg = 8_usize;
+        assert_eq!(coarse.len(), (seg + 1) * 2 + 2 * (seg + 2));
+    }
+
+    #[test]
+    fn cone_collapses_the_top_ring_and_drops_the_top_cap() {
+        let cyl = positions_of(&build_round_prism(0.0, Vec3::ONE, false, 16));
+        let cone = positions_of(&build_round_prism(1.0, Vec3::ONE, false, 16));
+        // The apex has no top cap, so a cone has fewer vertices.
+        assert!(cone.len() < cyl.len());
+        // Every top-ring vertex sits on the axis.
+        for p in cone.iter().filter(|p| p[1] > 0.49) {
+            let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+            assert!(r < 1e-5, "cone apex is not on the axis: r={r}");
+        }
+    }
+
+    #[test]
+    fn frustum_top_radius_follows_taper() {
+        let mesh = build_round_prism(0.5, Vec3::ONE, false, 16);
+        let top_r = positions_of(&mesh)
+            .iter()
+            .filter(|p| p[1] > 0.49)
+            .map(|p| (p[0] * p[0] + p[2] * p[2]).sqrt())
+            .fold(0.0_f32, f32::max);
+        // taper 0.5 → top scale 0.5 → radius 0.25 in unit space.
+        assert!((top_r - 0.25).abs() < 1e-5, "top radius {top_r} != 0.25");
+    }
+
+    #[test]
+    fn round_uvs_tile_in_world_space_and_stretch_on_demand() {
+        // A 2 x 5 x 2 scope: circumference of a radius-1 circle is TAU.
+        let tiled = uvs_of(&build_round_prism(0.0, Vec3::new(2.0, 5.0, 2.0), false, 32));
+        let max_u = tiled.iter().map(|uv| uv[0]).fold(0.0_f32, f32::max);
+        let max_v = tiled.iter().map(|uv| uv[1]).fold(0.0_f32, f32::max);
+        assert!(
+            (max_u - std::f32::consts::TAU).abs() < 0.05,
+            "U should span the circumference in metres, got {max_u}"
+        );
+        assert!(
+            (max_v - 5.0).abs() < 1e-4,
+            "V should span the height in metres, got {max_v}"
+        );
+
+        let stretched = uvs_of(&build_round_prism(0.0, Vec3::new(2.0, 5.0, 2.0), true, 32));
+        let s_max_u = stretched.iter().map(|uv| uv[0]).fold(0.0_f32, f32::max);
+        let s_max_v = stretched.iter().map(|uv| uv[1]).fold(0.0_f32, f32::max);
+        assert!((s_max_u - 1.0).abs() < 1e-5, "stretched U spans 0..1");
+        assert!((s_max_v - 1.0).abs() < 1e-5, "stretched V spans 0..1");
+    }
+
+    #[test]
+    fn round_prism_indices_reference_real_vertices() {
+        for taper in [0.0_f32, 0.5, 1.0] {
+            let mesh = build_round_prism(taper, Vec3::ONE, false, 12);
+            let n = positions_of(&mesh).len() as u32;
+            let Some(Indices::U32(idx)) = mesh.indices() else {
+                panic!("expected U32 indices");
+            };
+            assert!(!idx.is_empty());
+            assert_eq!(idx.len() % 3, 0, "index count must be a multiple of 3");
+            assert!(
+                idx.iter().all(|i| *i < n),
+                "taper {taper}: index out of range (n={n})"
+            );
+        }
+    }
+
+    #[test]
+    fn build_profiled_mesh_with_routes_round_only_for_volume_profiles() {
+        let boxed = positions_of(&build_profiled_mesh_with(
+            &FaceProfile::Rectangle,
+            Vec3::ONE,
+            false,
+            0,
+        ));
+        let round = positions_of(&build_profiled_mesh_with(
+            &FaceProfile::Rectangle,
+            Vec3::ONE,
+            false,
+            24,
+        ));
+        assert_eq!(boxed.len(), 24, "0 segments keeps the cuboid");
+        assert!(round.len() > 24, "round path must tessellate");
+
+        // Flat profiles ignore roundness — a roof panel stays a panel.
+        let flat_boxed = positions_of(&build_profiled_mesh_with(
+            &FaceProfile::Triangle { peak_offset: 0.5 },
+            Vec3::ONE,
+            false,
+            0,
+        ));
+        let flat_round = positions_of(&build_profiled_mesh_with(
+            &FaceProfile::Triangle { peak_offset: 0.5 },
+            Vec3::ONE,
+            false,
+            24,
+        ));
+        assert_eq!(flat_boxed, flat_round);
+
+        // Segment counts below 3 degrade to the box path.
+        let degenerate = positions_of(&build_profiled_mesh_with(
+            &FaceProfile::Rectangle,
+            Vec3::ONE,
+            false,
+            2,
+        ));
+        assert_eq!(degenerate.len(), 24);
+    }
 
     #[test]
     fn box_has_correct_vertex_count() {

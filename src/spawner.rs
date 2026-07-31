@@ -34,8 +34,9 @@ use bevy::prelude::*;
 use symbios_shape::{Interpreter, Scope, ShapeError};
 
 use crate::cache::{MeshCacheKey, ProfileKey, ShapeMeshCache};
+use crate::label::TerminalLabel;
 use crate::mass::TerminalMass;
-use crate::mesh::build_profiled_mesh;
+use crate::mesh::build_profiled_mesh_with;
 use crate::query::LastDerivedModel;
 use crate::registry::ShapeRegistry;
 use crate::snap::{SnapPlane, SnapPlanes};
@@ -131,19 +132,26 @@ impl SpawnShapeExt for Commands<'_, '_> {
                     terminal.material.as_ref().map(|m| m.id.as_str()),
                 );
 
+                let round_segments = registry.round_segments_for(
+                    &terminal.mesh_id,
+                    terminal.material.as_ref().map(|m| m.id.as_str()),
+                );
+
                 let mesh_key = MeshCacheKey {
                     profile: ProfileKey::from_profile(&terminal.face_profile),
                     size_x_bits: size.x.to_bits(),
                     size_y_bits: size.y.to_bits(),
                     size_z_bits: size.z.to_bits(),
                     stretch_uvs,
+                    round_segments,
                 };
 
                 let mesh_handle = cache.get_or_insert_with(mesh_key, || {
-                    meshes.add(build_profiled_mesh(
+                    meshes.add(build_profiled_mesh_with(
                         &terminal.face_profile,
                         size,
                         stretch_uvs,
+                        round_segments,
                     ))
                 });
 
@@ -169,6 +177,12 @@ impl SpawnShapeExt for Commands<'_, '_> {
 
             if let Some(mp) = terminal.mass_properties.as_ref() {
                 self.entity(child).insert(TerminalMass::from(mp));
+            }
+
+            // Mirror the grammar's occlusion class into the ECS so gameplay
+            // and debug systems can select the same groups.
+            if let Some(label) = terminal.label.as_deref() {
+                self.entity(child).insert(TerminalLabel::from(label));
             }
 
             self.entity(root).add_child(child);
@@ -221,6 +235,109 @@ mod tests {
             .init_resource::<ShapeRegistry>()
             .init_resource::<ShapeMeshCache>();
         app
+    }
+
+    /// Derives `grammar` and spawns it, returning the app for querying.
+    fn spawn_grammar(app: &mut App, lines: &[&str], root: &'static str, footprint: Scope) {
+        use symbios_shape::grammar::parse_statement;
+        let mut interp = Interpreter::new();
+        for line in lines {
+            interp
+                .add_statement(parse_statement(line).unwrap())
+                .unwrap();
+        }
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      registry: Res<ShapeRegistry>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cache: ResMut<ShapeMeshCache>| {
+                    commands
+                        .spawn_shape(
+                            &interp,
+                            footprint,
+                            root,
+                            &registry,
+                            &mut meshes,
+                            &mut materials,
+                            &mut cache,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+    }
+
+    fn unit_footprint() -> Scope {
+        Scope::new(DVec3::ZERO, DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0))
+    }
+
+    #[test]
+    fn label_component_mirrors_the_grammar_class() {
+        let mut app = make_app();
+        spawn_grammar(
+            &mut app,
+            &[
+                r#"Lot --> Split(X) { ~1: Tagged | ~1: Plain }"#,
+                r#"Tagged --> Extrude(2) Label("roof") I("Tile")"#,
+                r#"Plain --> Extrude(2) I("Wall")"#,
+            ],
+            "Lot",
+            unit_footprint(),
+        );
+
+        let labels: Vec<String> = app
+            .world_mut()
+            .query::<&TerminalLabel>()
+            .iter(app.world())
+            .map(|l| l.as_str().to_string())
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["roof".to_string()],
+            "only the labelled branch should carry a TerminalLabel"
+        );
+    }
+
+    #[test]
+    fn round_registration_changes_the_baked_mesh() {
+        let grammar = [r#"Lot --> Extrude(3) Mat("Marble") I("Column")"#];
+
+        // Default: box geometry (24 verts).
+        let mut boxed_app = make_app();
+        spawn_grammar(&mut boxed_app, &grammar, "Lot", unit_footprint());
+
+        // Round: the registry opts the mesh id in before spawning.
+        let mut round_app = make_app();
+        round_app
+            .world_mut()
+            .resource_mut::<ShapeRegistry>()
+            .register_round_mesh("Column");
+        spawn_grammar(&mut round_app, &grammar, "Lot", unit_footprint());
+
+        let vert_count = |app: &mut App| -> usize {
+            let handles: Vec<Handle<Mesh>> = app
+                .world_mut()
+                .query::<&Mesh3d>()
+                .iter(app.world())
+                .map(|m| m.0.clone())
+                .collect();
+            assert_eq!(handles.len(), 1, "expected exactly one terminal");
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            meshes
+                .get(&handles[0])
+                .expect("mesh asset")
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .expect("positions")
+                .len()
+        };
+
+        assert_eq!(vert_count(&mut boxed_app), 24, "default stays a cuboid");
+        assert!(
+            vert_count(&mut round_app) > 24,
+            "registered round mesh must bake an elliptical prism"
+        );
     }
 
     #[test]
