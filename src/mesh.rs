@@ -374,11 +374,14 @@ fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -
         let t0 = b0 + 1;
         let b1 = b0 + 2;
         let t1 = b0 + 3;
+        // Counter-clockwise seen from OUTSIDE the shell, so the winding
+        // agrees with the outward normals above. Reversing these two lines
+        // renders the prism inside-out under backface culling.
         if apex {
             // Degenerate top ring — one triangle per segment.
-            indices.extend_from_slice(&[b0, b1, t0]);
+            indices.extend_from_slice(&[b0, t0, b1]);
         } else {
-            indices.extend_from_slice(&[b0, b1, t1, b0, t1, t0]);
+            indices.extend_from_slice(&[b0, t1, b1, b0, t0, t1]);
         }
     }
 
@@ -410,11 +413,12 @@ fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -
         for i in 0..segments {
             let a = base + 1 + i;
             let b = base + 2 + i;
-            // Wind so the face points along its normal.
+            // Wind counter-clockwise as seen from the side the cap faces:
+            // from above for the top, from below for the bottom.
             if up {
-                indices.extend_from_slice(&[base, a, b]);
-            } else {
                 indices.extend_from_slice(&[base, b, a]);
+            } else {
+                indices.extend_from_slice(&[base, a, b]);
             }
         }
     };
@@ -738,6 +742,63 @@ mod tests {
         match mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
             VertexAttributeValues::Float32x2(v) => v.clone(),
             _ => panic!("expected Float32x2 uvs"),
+        }
+    }
+
+    /// Every triangle's winding must agree with the vertex normals it
+    /// carries: `cross(v1 - v0, v2 - v0)` has to point the same way as the
+    /// face's normal. When it doesn't, backface culling hides the near
+    /// wall and the solid renders inside-out — the failure that shipped in
+    /// 0.6.0 with all four face groups (side, apex, both caps) reversed.
+    fn assert_winding_matches_normals(mesh: &Mesh, what: &str) {
+        let pos = positions_of(mesh);
+        let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap() {
+            VertexAttributeValues::Float32x3(v) => v.clone(),
+            _ => panic!("expected Float32x3 normals"),
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("expected U32 indices");
+        };
+        for tri in idx.chunks_exact(3) {
+            let (a, b, c) = (
+                Vec3::from(pos[tri[0] as usize]),
+                Vec3::from(pos[tri[1] as usize]),
+                Vec3::from(pos[tri[2] as usize]),
+            );
+            let geometric = (b - a).cross(c - a);
+            if geometric.length_squared() < 1e-12 {
+                continue; // degenerate sliver (e.g. at a cone apex)
+            }
+            // Average the three vertex normals — on a curved wall they
+            // differ slightly, but never by enough to flip the sign.
+            let shaded = (Vec3::from(normals[tri[0] as usize])
+                + Vec3::from(normals[tri[1] as usize])
+                + Vec3::from(normals[tri[2] as usize]))
+                / 3.0;
+            assert!(
+                geometric.normalize().dot(shaded.normalize()) > 0.0,
+                "{what}: triangle {tri:?} is wound against its normal \
+                 (geometric {geometric:?}, shaded {shaded:?}) — the solid \
+                 will render inside-out",
+            );
+        }
+    }
+
+    #[test]
+    fn round_prism_winding_faces_outward() {
+        for (taper, what) in [(0.0_f32, "cylinder"), (0.35, "frustum"), (1.0, "cone")] {
+            let mesh = build_round_prism(taper, Vec3::new(2.0, 5.0, 1.2), false, 16);
+            assert_winding_matches_normals(&mesh, what);
+        }
+    }
+
+    #[test]
+    fn cuboid_winding_faces_outward() {
+        // The pre-existing builders share the invariant; pinning them here
+        // means the check guards every solid the mesher can emit.
+        for taper in [0.0_f32, 0.5, 1.0] {
+            let mesh = build_tapered_cuboid(taper, Vec3::new(2.0, 3.0, 1.0), false);
+            assert_winding_matches_normals(&mesh, "cuboid");
         }
     }
 
