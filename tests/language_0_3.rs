@@ -41,7 +41,7 @@ fn make_app() -> App {
     app.add_plugins(bevy::asset::AssetPlugin::default())
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
-        .init_resource::<Assets<Scene>>()
+        .init_resource::<Assets<WorldAsset>>()
         .init_resource::<ShapeRegistry>()
         .init_resource::<ShapeMeshCache>();
     app

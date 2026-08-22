@@ -148,13 +148,6 @@ The plugin's built-in observer performs the derivation and spawn, then triggers 
 | `egui`     | off     | Pulls in [`bevy_egui`](https://crates.io/crates/bevy_egui) for downstream inspector/editor UIs.     |
 | `mutation` | off     | Enables the `mutation` module: `MaterialMutationPlugin`, `TextureConfigStore`, and the `MutateMaterialsRequest` / `MaterialTextureMutated` event pair. Drives procedural-texture evolution via [`bevy_symbios_texture`](https://crates.io/crates/bevy_symbios_texture) and [`symbios-genetics`](https://crates.io/crates/symbios-genetics). |
 
-Enable from `Cargo.toml`:
-
-```toml
-[dependencies]
-bevy_symbios_shape = { version = "0.5", features = ["mutation"] }
-```
-
 ## Mesh cache capacity
 
 The cache defaults to `DEFAULT_MESH_CACHE_CAPACITY` (8192) entries and

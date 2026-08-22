@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_shape"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for Symbios Shape."
@@ -22,17 +22,17 @@ egui = ["dep:bevy_egui"]
 mutation = ["dep:bevy_symbios_texture", "dep:symbios-genetics", "dep:rand"]
 
 [dependencies]
-bevy = "0.18"
-symbios-shape = "0.3"
-bevy_egui = { version = "0.39", optional = true }
-bevy_symbios_texture = { version = "0.9", optional = true }
+bevy = "0.19"
+symbios-shape = "0.4"
+bevy_egui = { version = "0.41", optional = true }
+bevy_symbios_texture = { version = "0.10", optional = true }
 symbios-genetics = { version = "0.2", optional = true }
 rand = { version = "0.9", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
-bevy_panorbit_camera = { version = "0.34", features = ["bevy_egui"] }
-bevy_symbios_texture = "0.9"
-glam = "0.30.10"
+bevy_panorbit_camera = { version = "0.35", features = ["bevy_egui"] }
+bevy_symbios_texture = "0.10"
+glam = "0.32"
 symbios-genetics = "0.2"
 rand = "0.9"

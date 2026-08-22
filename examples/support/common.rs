@@ -74,7 +74,7 @@ pub fn setup_lighting(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 12_000.0,
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(20.0, 35.0, -15.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -88,7 +88,7 @@ pub fn apply_textures(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (entity, ready, PendingMaterialTexture(mat_handle)) in &ready_q {
-        if let Some(mat) = materials.get_mut(mat_handle) {
+        if let Some(mut mat) = materials.get_mut(mat_handle) {
             mat.base_color_texture = Some(ready.0.albedo.clone());
             mat.normal_map_texture = Some(ready.0.normal.clone());
             mat.metallic_roughness_texture = Some(ready.0.roughness.clone());

@@ -6,7 +6,7 @@
 //! # Resolution order
 //!
 //! When the spawner resolves a [`Terminal`]:
-//! 1. If `mesh_id` is registered → use the registered [`Handle<Scene>`].
+//! 1. If `mesh_id` is registered → use the registered [`Handle<WorldAsset>`].
 //! 2. Otherwise → fall back to a procedural mesh via [`build_profiled_mesh`].
 //!
 //! For materials:
@@ -17,7 +17,7 @@
 //! [`build_profiled_mesh`]: crate::mesh::build_profiled_mesh
 
 use bevy::platform::collections::{HashMap, HashSet};
-use bevy::prelude::{Handle, Resource, Scene, StandardMaterial};
+use bevy::prelude::{Handle, Resource, StandardMaterial, WorldAsset};
 
 /// Maps `symbios-shape` string IDs to Bevy asset handles.
 ///
@@ -28,7 +28,7 @@ use bevy::prelude::{Handle, Resource, Scene, StandardMaterial};
 /// [`SpawnShapeExt::spawn_shape`]: crate::spawner::SpawnShapeExt::spawn_shape
 #[derive(Resource)]
 pub struct ShapeRegistry {
-    meshes: HashMap<String, Handle<Scene>>,
+    meshes: HashMap<String, Handle<WorldAsset>>,
     materials: HashMap<String, Handle<StandardMaterial>>,
     pub default_material: Option<Handle<StandardMaterial>>,
     stretch_uv_materials: HashSet<String>,
@@ -67,7 +67,7 @@ impl ShapeRegistry {
     /// ```ignore
     /// registry.register_mesh("Window", asset_server.load("window.glb#Scene0"));
     /// ```
-    pub fn register_mesh(&mut self, id: impl Into<String>, handle: Handle<Scene>) {
+    pub fn register_mesh(&mut self, id: impl Into<String>, handle: Handle<WorldAsset>) {
         self.meshes.insert(id.into(), handle);
     }
 
@@ -156,7 +156,7 @@ impl ShapeRegistry {
     }
 
     /// Returns the scene handle for `id`, if registered.
-    pub fn get_mesh(&self, id: &str) -> Option<&Handle<Scene>> {
+    pub fn get_mesh(&self, id: &str) -> Option<&Handle<WorldAsset>> {
         self.meshes.get(id)
     }
 
@@ -186,10 +186,10 @@ mod tests {
     #[test]
     fn register_and_retrieve_mesh() {
         let mut app = make_app();
-        app.init_resource::<Assets<Scene>>();
+        app.init_resource::<Assets<WorldAsset>>();
         let world = app.world_mut();
-        let mut scenes = world.resource_mut::<Assets<Scene>>();
-        let handle: Handle<Scene> = scenes.add(Scene::new(World::new()));
+        let mut scenes = world.resource_mut::<Assets<WorldAsset>>();
+        let handle: Handle<WorldAsset> = scenes.add(WorldAsset::new(World::new()));
 
         let mut registry = ShapeRegistry::new();
         registry.register_mesh("Window", handle.clone());

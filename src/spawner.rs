@@ -54,7 +54,7 @@ pub trait SpawnShapeExt {
     /// # Asset resolution
     ///
     /// For each terminal:
-    /// - If `mesh_id` is registered in `registry` → spawn a [`SceneRoot`] child.
+    /// - If `mesh_id` is registered in `registry` → spawn a [`WorldAssetRoot`] child.
     /// - Otherwise → generate a procedural mesh via [`build_profiled_mesh`]
     ///   (supports tapered prisms, triangles, trapezoids, and arbitrary polygons)
     ///   and spawn [`Mesh3d`] + [`MeshMaterial3d`].
@@ -117,7 +117,7 @@ impl SpawnShapeExt for Commands<'_, '_> {
             let child = if let Some(scene_handle) = registry.get_mesh(&terminal.mesh_id) {
                 // Registered asset: spawn as a scene child.
                 // The scene is assumed to be unit-scale; scope_to_transform provides scale.
-                self.spawn((SceneRoot(scene_handle.clone()), transform))
+                self.spawn((WorldAssetRoot(scene_handle.clone()), transform))
                     .id()
             } else {
                 // Procedural fallback: generate a tapered cuboid mesh.
@@ -231,7 +231,7 @@ mod tests {
         app.add_plugins(bevy::asset::AssetPlugin::default())
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<Scene>>()
+            .init_resource::<Assets<WorldAsset>>()
             .init_resource::<ShapeRegistry>()
             .init_resource::<ShapeMeshCache>();
         app

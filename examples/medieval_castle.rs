@@ -660,11 +660,11 @@ fn handle_texture_mutation(
     let [hr, hg, hb] = tex_configs.shingle.color_tile;
 
     // Instantly apply the tint to materials while heavy ORM generation happens async
-    if let Some(mat) = materials.get_mut(&mats.stone) {
+    if let Some(mut mat) = materials.get_mut(&mats.stone) {
         mat.base_color = Color::srgb(sr, sg, sb);
         mat.base_color_texture = None;
     }
-    if let Some(mat) = materials.get_mut(&mats.shingle) {
+    if let Some(mut mat) = materials.get_mut(&mats.shingle) {
         mat.base_color = Color::srgb(hr, hg, hb);
         mat.base_color_texture = None;
     }

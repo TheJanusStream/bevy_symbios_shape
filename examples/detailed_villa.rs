@@ -494,13 +494,13 @@ fn handle_texture_mutation(
         (&villa_mats.concrete, Color::srgb(cr, cg, cb)),
         (&villa_mats.shingle, Color::srgb(hr, hg, hb)),
     ] {
-        if let Some(mat) = materials.get_mut(handle) {
+        if let Some(mut mat) = materials.get_mut(handle) {
             mat.base_color = color;
             mat.base_color_texture = None;
         }
     }
 
-    if let Some(mat) = materials.get_mut(&villa_mats.brick) {
+    if let Some(mut mat) = materials.get_mut(&villa_mats.brick) {
         mat.base_color = Color::srgb(br, bg, bb);
         mat.base_color_texture = None;
         let aspect = tex_configs.brick.aspect_ratio as f32;

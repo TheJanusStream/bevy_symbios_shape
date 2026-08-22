@@ -119,7 +119,7 @@ mod tests {
         app.add_plugins(bevy::asset::AssetPlugin::default())
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<Scene>>()
+            .init_resource::<Assets<WorldAsset>>()
             .add_plugins(BevySymbiosShapePlugin);
         app
     }
