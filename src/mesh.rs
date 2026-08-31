@@ -759,7 +759,7 @@ mod tests {
         let Some(Indices::U32(idx)) = mesh.indices() else {
             panic!("expected U32 indices");
         };
-        for tri in idx.chunks_exact(3) {
+        for tri in idx.as_chunks::<3>().0 {
             let (a, b, c) = (
                 Vec3::from(pos[tri[0] as usize]),
                 Vec3::from(pos[tri[1] as usize]),
