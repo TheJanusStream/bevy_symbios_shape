@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_shape"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for Symbios Shape."
@@ -9,6 +9,14 @@ readme = "README.md"
 repository = "https://github.com/TheJanusStream/bevy_symbios_shape"
 keywords = ["procedural", "generative", "simulation"]
 categories = ["game-development", "mathematics"]
+
+# docs.rs builds every feature, so the gated surfaces — the `egui` widgets and
+# the whole `mutation` module — are documented whether or not a default build
+# carries them. `default` is empty here, so without this docs.rs documents
+# neither.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
@@ -25,14 +33,18 @@ mutation = ["dep:bevy_symbios_texture", "dep:symbios-genetics", "dep:rand"]
 bevy = "0.19"
 symbios-shape = "0.4"
 bevy_egui = { version = "0.41", optional = true }
-bevy_symbios_texture = { version = "0.10", optional = true }
+bevy_symbios_texture = { version = "0.11", optional = true }
 symbios-genetics = { version = "0.2", optional = true }
 rand = { version = "0.9", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
 bevy_panorbit_camera = { version = "0.35", features = ["bevy_egui"] }
-bevy_symbios_texture = "0.10"
+bevy_symbios_texture = "0.11"
 glam = "0.32"
 symbios-genetics = "0.2"
 rand = "0.9"
+
+[lints.rust]
+# Set by docs.rs only; see the attribute at the top of `src/lib.rs`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
