@@ -89,7 +89,7 @@
 // docs.rs builds with `--cfg docsrs` on nightly, which is what puts the
 // "available on crate feature `mutation`" badges on the gated items. Inert
 // everywhere else.
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod cache;
 pub mod events;
