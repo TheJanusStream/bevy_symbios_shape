@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_shape"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for Symbios Shape."
@@ -30,10 +30,26 @@ egui = ["dep:bevy_egui"]
 mutation = ["dep:bevy_symbios_texture", "dep:symbios-genetics", "dep:rand"]
 
 [dependencies]
-bevy = "0.19"
-symbios-shape = "0.4"
-bevy_egui = { version = "0.41", optional = true }
-bevy_symbios_texture = { version = "0.13", optional = true }
+# Only the Bevy parts this crate touches (symbios-overlands #1576). Cargo
+# features are additive, so one library asking for bevy's `default` hands every
+# consumer the whole engine back; a dependent app gets what it asks for.
+# `bevy_world_serialization` is here only for the registered-scene meshes
+# (`registry.rs`, `spawner.rs`).
+bevy = { version = "0.20", default-features = false, features = [
+    "bevy_asset",
+    "bevy_log",
+    "bevy_pbr",
+    "bevy_mesh",
+    "bevy_image",
+    "bevy_mikktspace",
+    "bevy_world_serialization",
+] }
+# 0.5 is glam 0.33's, Bevy 0.20's; its `rand` no longer pulls `getrandom`, so
+# this crate checks for wasm32 on its own (#52).
+symbios-shape = "0.5"
+# Rendering, fonts and clipboard are the host's.
+bevy_egui = { version = "0.43.1", default-features = false, optional = true }
+bevy_symbios_texture = { version = "0.14", optional = true }
 symbios-genetics = { version = "0.2", optional = true }
 # Default features off: the mutation surface draws only from a caller-seeded
 # `StdRng` (`std_rng`), never OS entropy, so `thread_rng`/`os_rng` would only
@@ -43,9 +59,11 @@ rand = { version = "0.9", default-features = false, features = ["std", "std_rng"
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
-bevy_panorbit_camera = { version = "0.35", features = ["bevy_egui"] }
-bevy_symbios_texture = "0.13"
-glam = "0.32"
+# The examples open a window and draw, so they ask for everything.
+bevy = "0.20"
+bevy_panorbit_camera = { version = "0.36", features = ["bevy_egui"] }
+bevy_symbios_texture = "0.14"
+glam = "0.33"
 symbios-genetics = "0.2"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
 
