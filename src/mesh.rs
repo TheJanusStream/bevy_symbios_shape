@@ -355,19 +355,20 @@ fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -
         } else {
             n
         };
-        // Circumferential tangent (direction of increasing U).
+        // Circumferential tangent (direction of increasing U), with the
+        // handedness Bevy generates: `w * cross(N, T)` runs up the picture.
         let t = Vec3::new(-sin_a, 0.0, cos_a);
 
         // Bottom then top, so quads index in pairs.
         positions.push([bx, -0.5, bz]);
         normals.push(n.into());
         uvs.push([f * u_span, v_span]);
-        tangents.push([t.x, t.y, t.z, 1.0]);
+        tangents.push([t.x, t.y, t.z, -1.0]);
 
         positions.push([tx, 0.5, tz]);
         normals.push(n.into());
         uvs.push([f * u_span, 0.0]);
-        tangents.push([t.x, t.y, t.z, 1.0]);
+        tangents.push([t.x, t.y, t.z, -1.0]);
     }
     for i in 0..segments {
         let b0 = side_base + i * 2;
@@ -395,8 +396,8 @@ fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -
         // Centre vertex, then the ring.
         positions.push([0.0, y, 0.0]);
         normals.push([0.0, n, 0.0]);
-        uvs.push([0.0, 0.0]);
-        tangents.push([1.0, 0.0, 0.0, 1.0]);
+        uvs.push(if stretch_uvs { [0.5, 0.5] } else { [0.0, 0.0] });
+        tangents.push([1.0, 0.0, 0.0, n]);
         for i in 0..=segments {
             let ang = (i as f32 / segments as f32) * TAU;
             let (sin_a, cos_a) = ang.sin_cos();
@@ -408,7 +409,7 @@ fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -
             } else {
                 [cos_a * rx_world * scale, sin_a * rz_world * scale]
             });
-            tangents.push([1.0, 0.0, 0.0, 1.0]);
+            tangents.push([1.0, 0.0, 0.0, n]);
         }
         for i in 0..segments {
             let a = base + 1 + i;
@@ -435,6 +436,18 @@ fn build_round_prism(taper: f32, size: Vec3, stretch_uvs: bool, segments: u32) -
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
     mesh.insert_indices(Indices::U32(indices));
     mesh
+}
+
+/// The tangents of a flat face in the XY plane, `corners` of its front and then
+/// as many of its back: U runs along +X and V down from the top.
+///
+/// The handedness is the one Bevy's `Mesh::generate_tangents` writes, which the
+/// materials of generated textures are set up for: the bitangent
+/// `w * cross(N, T)` runs **up** the picture, against V. Front (N = +Z):
+/// `cross(N, T)` is +Y already, so `w` is 1. Back (N = -Z): it is -Y, so -1.
+fn flat_face_tangents(corners: usize) -> Vec<[f32; 4]> {
+    let side = |w: f32| std::iter::repeat_n([1.0, 0.0, 0.0, w], corners);
+    side(1.0).chain(side(-1.0)).collect()
 }
 
 /// Builds a flat triangular face for a scope lying in the XY plane (`size.z ≈ 0`).
@@ -479,18 +492,7 @@ fn build_triangle_face(peak_offset: f32, size: Vec3, stretch_uvs: bool) -> Mesh 
     // Front: 0→1→2 (CCW from +Z).  Back: 3→5→4 (CCW from −Z).
     let indices: Vec<u32> = vec![0, 1, 2, 3, 5, 4];
 
-    // For a flat XY face with U→+X and V decreasing toward +Y:
-    //   front tangent (N=+Z): T=(1,0,0), B=cross(N,T)=(0,1,0), sign=+1 so B=(0,-1,0)
-    //   handedness sign: dot(cross(N,T), B_tex) = dot((0,1,0),(0,-1,0)) = -1 → w=-1
-    //   back  tangent  (N=−Z): cross(N,T)=(0,-1,0), B_tex=(0,-1,0) → w=+1
-    let tangents: Vec<[f32; 4]> = vec![
-        [1.0, 0.0, 0.0, -1.0],
-        [1.0, 0.0, 0.0, -1.0],
-        [1.0, 0.0, 0.0, -1.0],
-        [1.0, 0.0, 0.0, 1.0],
-        [1.0, 0.0, 0.0, 1.0],
-        [1.0, 0.0, 0.0, 1.0],
-    ];
+    let tangents = flat_face_tangents(3);
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -549,10 +551,7 @@ fn build_trapezoid_face(top_width: f32, offset_x: f32, size: Vec3, stretch_uvs: 
     // Front: [0,1,2, 0,2,3]  Back (reversed): [4,6,5, 4,7,6]
     let indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6];
 
-    let tangents: Vec<[f32; 4]> = vec![[1.0, 0.0, 0.0, -1.0]; 4]
-        .into_iter()
-        .chain(vec![[1.0_f32, 0.0, 0.0, 1.0]; 4])
-        .collect();
+    let tangents = flat_face_tangents(4);
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -636,10 +635,7 @@ fn build_polygon_face(pts: &[DVec2], size: Vec3, stretch_uvs: bool) -> Mesh {
         .map(|p| [p.x * w, (1.0 - p.y) * h])
         .collect();
 
-    let tangents: Vec<[f32; 4]> = (0..n as usize)
-        .map(|_| [1.0_f32, 0.0, 0.0, -1.0])
-        .chain((0..n as usize).map(|_| [1.0_f32, 0.0, 0.0, 1.0]))
-        .collect();
+    let tangents = flat_face_tangents(n as usize);
 
     // Front indices, then back indices (vertices offset by n, winding reversed).
     let indices: Vec<u32> = tris
@@ -742,6 +738,45 @@ mod tests {
         match mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
             VertexAttributeValues::Float32x2(v) => v.clone(),
             _ => panic!("expected Float32x2 uvs"),
+        }
+    }
+
+    /// Every tangent written by hand must be the one Bevy would generate: a
+    /// generated texture's relief is read through both, and a face whose
+    /// bitangent runs the other way shows its bumps as dents.
+    #[test]
+    fn hand_written_tangents_are_the_ones_bevy_generates() {
+        let tangents = |mesh: &Mesh| match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
+            Some(VertexAttributeValues::Float32x4(v)) => v.clone(),
+            _ => panic!("expected Float32x4 tangents"),
+        };
+        let size = Vec3::new(2.0, 3.0, 1.5);
+        let gable = [
+            DVec2::new(0.0, 0.0),
+            DVec2::new(1.0, 0.0),
+            DVec2::new(1.0, 0.5),
+            DVec2::new(0.4, 1.0),
+            DVec2::new(0.0, 0.5),
+        ];
+        for stretch in [false, true] {
+            for (what, mesh) in [
+                ("prism", build_round_prism(0.3, size, stretch, 24)),
+                ("triangle", build_triangle_face(0.3, size, stretch)),
+                ("trapezoid", build_trapezoid_face(0.5, 0.2, size, stretch)),
+                ("polygon", build_polygon_face(&gable, size, stretch)),
+            ] {
+                let mut generated = mesh.clone();
+                generated.generate_tangents().expect("it has all it needs");
+                for (at, (ours, theirs)) in
+                    tangents(&mesh).iter().zip(tangents(&generated)).enumerate()
+                {
+                    let along: f32 = (0..3).map(|axis| ours[axis] * theirs[axis]).sum();
+                    assert!(
+                        along > 0.9 && ours[3] == theirs[3],
+                        "{what}, stretched {stretch}, vertex {at}: {ours:?}, Bevy's {theirs:?}"
+                    );
+                }
+            }
         }
     }
 
